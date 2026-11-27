@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>创建账号 · CET-6 突击站</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/register/form.css">
+  <script src="/js/api.js" defer></script>
+  <script src="/register/register.js" defer></script>
+</head>
+<body>
+  <main id="auth-screen" class="screen">
+    <div class="auth-container">
+      <div class="auth-imprint" aria-label="CET-6 突击站">
+        <span class="auth-edition" lang="en">CET-6</span>
+        <span class="auth-bookname">突击站</span>
+      </div>
+      <div class="auth-leaf">
+        <h1 class="auth-title">创建账号</h1>
+        <form id="register-form" class="auth-form" method="post">
+          <label for="register-username">用户名</label>
+          <input id="register-username" name="username" autocomplete="username" required autofocus>
+          <label for="register-password">密码</label>
+          <input id="register-password" name="password" type="password" autocomplete="new-password" minlength="3" placeholder="至少 3 个字符" required>
+          <label for="register-confirm">确认密码</label>
+          <input id="register-confirm" name="confirmation" type="password" autocomplete="new-password" required>
+          <div id="register-message" class="auth-error hidden" role="alert"></div>
+          <button id="register-submit" class="btn primary" type="submit">创建账号</button>
+        </form>
+        <p class="auth-alternative">已有账号？ <a href="/">返回登录</a></p>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

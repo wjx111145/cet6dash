@@ -154,6 +154,49 @@ test('SQLite 实际练习、错词重练、到期排序及重启后的进度', a
   assert.equal((await stats()).dueReview, 0);
 });
 
+test('同义、错译与待核对的译文分别记账，复核重试只保存一次', async t => {
+  const { request, start, stop, dbFile } = await practiceServer(t);
+  const stats = () => request('/api/stats');
+  const [delay] = (await request('/api/sentences/challenge?count=1000')).filter(w => w.word === 'delay');
+  assert.ok(delay);
+  const sentence = { word_id: delay.id, mode: 'sentence_en2cn' };
+  const submit = data => request('/api/words/answer', { ...sentence, ...data });
+  const synonym = await submit({ answer: '天气不好，航班延误了。' });
+  assert.equal(synonym.isCorrect, true);
+  const before = await stats();
+  const candidate = { answer: '受天气影响，这班飞机晚起飞了。', attempt_id: 'review-sentence' };
+  assert.equal((await submit(candidate)).needsReview, true);
+  assert.deepEqual(await stats(), before);
+  const confirmed = await submit({ ...candidate, review_decision: 'incorrect' });
+  assert.equal(confirmed.reviewed, true);
+  assert.equal(confirmed.isCorrect, false);
+  assert.deepEqual(await submit({ ...candidate, review_decision: 'incorrect' }), confirmed);
+  assert.equal((await stats()).accuracy, 50);
+
+  await stop();
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(await fs.readFile(dbFile));
+  let passageId;
+  try {
+    db.run('INSERT INTO passages (title, passage_en, passage_cn) VALUES (?, ?, ?)',
+      ['机场通知', delay.sentence_en, delay.sentence_cn]);
+    passageId = db.exec('SELECT last_insert_rowid()')[0].values[0][0];
+    await fs.writeFile(dbFile, db.export());
+  } finally { db.close(); }
+  await start();
+  const passage = { passage_id: passageId, direction: 'en2cn', answer: candidate.answer, attempt_id: 'review-passage' };
+  const response = await request('/api/passages/answer', passage);
+  assert.equal(response.needsReview, true);
+  const today = (await stats()).todayDone;
+  const resolvePassage = () => request('/api/passages/answer', { ...passage, review_decision: 'equivalent' });
+  const [one, two] = await Promise.all([resolvePassage(), resolvePassage()]);
+  assert.deepEqual(one, two);
+  assert.equal(one.isCorrect, true);
+  assert.equal((await stats()).todayDone, today + 1);
+  await request('/api/words/answer', { word_id: delay.id, mode: 'cn2en',
+    answer: 'dleay', review_decision: 'equivalent' }, 400);
+});
+
 test('旧数据库可继续练习，不会和查看答案不涨掌握度，同次提交可以并发重试', async t => {
   const { request, start, stop, dbFile } = await practiceServer(t);
   const submit = (payload, status) => request('/api/words/answer', payload, status);

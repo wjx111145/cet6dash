@@ -2,27 +2,31 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CET-6 突击站</title>
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/register/form.css">
 </head>
 <body>
   <div id="app">
     <!-- Auth Screen -->
     <div id="auth-screen" class="screen hidden">
       <div class="auth-container">
-        <div class="auth-logo">
-          <div class="logo-symbol">▶ CET-6</div>
-          <p class="tagline">打字翻译 · 极速过级</p>
+        <div class="auth-imprint" aria-label="CET-6 突击站">
+          <span class="auth-edition" lang="en">CET-6</span>
+          <span class="auth-bookname">突击站</span>
         </div>
-        <div class="auth-form">
-          <input type="text" id="auth-username" placeholder="用户名" autocomplete="off" autofocus>
-          <input type="password" id="auth-password" placeholder="密码" autocomplete="off">
-          <div class="auth-actions">
-            <button id="btn-login" class="btn primary">登录</button>
-            <button id="btn-register" class="btn secondary">注册</button>
-          </div>
-          <div id="auth-error" class="auth-error hidden"></div>
+        <div class="auth-leaf">
+          <h1 class="auth-title">登录</h1>
+          <form id="login-form" class="auth-form" method="post">
+            <label for="auth-username">用户名</label>
+            <input type="text" id="auth-username" name="username" autocomplete="username" required autofocus>
+            <label for="auth-password">密码</label>
+            <input type="password" id="auth-password" name="password" autocomplete="current-password" required>
+            <div id="auth-error" class="auth-error hidden" role="alert"></div>
+            <button id="btn-login" class="btn primary" type="submit">登录</button>
+          </form>
+          <p class="auth-alternative">还没有账号？ <a id="btn-register" href="/register/">创建账号</a></p>
         </div>
       </div>
     </div>
@@ -31,12 +35,13 @@
     <div id="main-screen" class="screen hidden">
       <!-- Top Bar -->
       <header id="topbar">
-        <span class="logo-small">CET-6 突击站</span>
-        <span class="topbar-center" id="progress-text">加载中...</span>
-        <div class="topbar-right">
-          <span id="streak-display" class="hidden" style="font-size:0.85rem;color:var(--orange)">🔥 0</span>
-          <button id="btn-logout" class="btn ghost small" title="退出">退出</button>
-        </div>
+        <span class="logo-small"><span>CET-6</span> 突击站</span>
+        <nav id="bottom-nav" aria-label="主导航">
+          <button class="nav-item active" data-view="dashboard" aria-current="page">学习首页</button>
+          <button class="nav-item" data-view="test">练习</button>
+          <button class="nav-item" data-view="stats">学习统计</button>
+        </nav>
+        <button id="btn-logout" class="btn ghost small" type="button">退出</button>
       </header>
       <p id="round-storage-note" class="round-note hidden" role="status"></p>
 
@@ -44,67 +49,38 @@
       <main id="view-container">
         <!-- Dashboard View -->
         <div id="view-dashboard" class="view hidden">
-          <div class="dashboard-grid">
-            <div class="stat-card">
-              <div class="stat-number" id="stat-learned">0</div>
-              <div class="stat-label">已学习</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-number" id="stat-mastered">0</div>
-              <div class="stat-label">已掌握</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-number" id="stat-today">0</div>
-              <div class="stat-label">今日复习</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-number" id="stat-accuracy">0%</div>
-              <div class="stat-label">正确率</div>
-            </div>
-          </div>
-
-          <div class="session-section">
-            <div class="mode-selector">
-              <div class="mode-card" data-mode="en2cn">
-                <div class="mode-icon">EN → 中</div>
-                <div class="mode-desc">看英文打中文</div>
-                <div class="mode-count" id="count-en2cn">200+ 词</div>
+          <div class="study-layout">
+            <section class="session-section" aria-labelledby="practice-title">
+              <h1 id="practice-title">练习目录</h1>
+              <div class="mode-selector" role="group" aria-label="练习模式">
+                <button type="button" class="mode-card active" data-mode="en2cn" aria-pressed="true"><span class="mode-icon">英译中</span><span class="mode-desc">回忆中文释义</span><span class="mode-count" id="count-en2cn">—</span></button>
+                <button type="button" class="mode-card" data-mode="cn2en" aria-pressed="false"><span class="mode-icon">中译英</span><span class="mode-desc">拼写英文单词</span><span class="mode-count" id="count-cn2en">—</span></button>
+                <button type="button" class="mode-card" data-mode="sentence" aria-pressed="false"><span class="mode-icon">句子翻译</span><span class="mode-desc">中英文双向翻译</span><span class="mode-count" id="count-sentence">—</span></button>
+                <button type="button" class="mode-card" data-mode="passage" aria-pressed="false"><span class="mode-icon">段落翻译</span><span class="mode-desc">把整段译成英文</span><span class="mode-count" id="count-passage">—</span></button>
+                <button type="button" class="mode-card" data-mode="mistakes" aria-pressed="false"><span class="mode-icon">错词重练</span><span class="mode-desc">重做答错的题目</span><span class="mode-count" id="count-mistakes">—</span></button>
               </div>
-              <div class="mode-card" data-mode="cn2en">
-                <div class="mode-icon">中 → EN</div>
-                <div class="mode-desc">看中文打英文</div>
-                <div class="mode-count" id="count-cn2en">200+ 词</div>
+              <div class="round-controls">
+                <label id="round-size-field" for="round-size">每轮
+                  <select id="round-size"><option value="10">10 词</option><option value="20">20 词</option><option value="60">60 词</option></select>
+                </label>
+                <button id="btn-resume-round" class="btn primary hidden"></button>
+                <button id="btn-start-test" class="btn primary">开始练习</button>
               </div>
-              <div class="mode-card" data-mode="sentence">
-                <div class="mode-icon">📝 句子</div>
-                <div class="mode-desc">翻译整个句子</div>
-                <div class="mode-count" id="count-sentence">200+ 句</div>
-              </div>
-              <div class="mode-card" data-mode="passage">
-                <div class="mode-icon">📖 段落</div>
-                <div class="mode-desc">翻译完整段落</div>
-                <div class="mode-count" id="count-passage">30 段</div>
-              </div>
-              <div class="mode-card" data-mode="mistakes">
-                <div class="mode-icon">🎯 错词</div>
-                <div class="mode-desc">专攻易错词</div>
-                <div class="mode-count" id="count-mistakes">0 个</div>
-              </div>
-            </div>
-            <div class="round-controls">
-              <label id="round-size-field" for="round-size">每轮
-                <select id="round-size"><option value="10">10 词</option><option value="20">20 词</option><option value="60">60 词</option></select>
-              </label>
-              <button id="btn-resume-round" class="btn primary hidden"></button>
-              <button id="btn-start-test" class="btn primary">开始练习</button>
-            </div>
-          </div>
-
-          <div class="dashboard-bottom">
-            <div id="wrong-word-list" class="panel hidden">
-              <div class="panel-title">🔴 高频错词</div>
-              <div class="wrong-list" id="wrong-list-container"></div>
-            </div>
+            </section>
+            <aside class="study-sidebar">
+              <section class="progress-panel" aria-labelledby="progress-title">
+                <h2 id="progress-title">学习进度</h2>
+                <div class="progress-caption" id="progress-text">加载中…</div>
+                <progress id="vocabulary-progress" max="1" value="0" aria-label="已学词汇占比"></progress>
+                <dl class="dashboard-grid">
+                  <div><dt>已学习</dt><dd id="stat-learned">—</dd></div>
+                  <div><dt>已掌握</dt><dd id="stat-mastered">—</dd></div>
+                  <div><dt>今日练习</dt><dd id="stat-today">—</dd></div>
+                  <div><dt>正确率</dt><dd id="stat-accuracy">—</dd></div>
+                </dl>
+              </section>
+              <section id="wrong-word-list" class="panel hidden"><h2>高频错词</h2><div class="wrong-list" id="wrong-list-container"></div></section>
+            </aside>
           </div>
         </div>
 
@@ -113,69 +89,78 @@
           <div class="test-header">
             <div class="test-meta">
               <span class="test-progress-text" id="test-count">0/0</span>
-              <span class="test-streak" id="test-streak">🔥 0</span>
+              <span class="test-streak" id="test-streak">连对 0 题</span>
             </div>
             <div class="test-progress-bar">
               <div class="test-progress-fill" id="test-progress-fill"></div>
             </div>
           </div>
 
-          <div class="test-area">
-            <div class="test-mode-label" id="test-mode-label">EN → 中文</div>
-            <div class="test-question" id="test-question">word</div>
-            <div class="test-phonetic" id="test-phonetic">/fəˈnɛtɪk/</div>
-            <div class="test-sentence" id="test-sentence">Example sentence with the word in context.</div>
+          <section class="test-area" aria-labelledby="test-question">
+            <div class="test-mode-label" id="test-mode-label"></div>
+            <h1 class="test-question" id="test-question"></h1>
+            <div class="test-phonetic" id="test-phonetic"></div>
+            <div class="test-sentence" id="test-sentence"></div>
 
             <div class="test-input-area">
-              <input type="text" id="test-input" placeholder="在此输入翻译..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-              <button id="btn-submit-answer" class="btn primary">↵ 确认</button>
+              <textarea id="test-input" rows="1" aria-label="你的答案" placeholder="输入你的答案" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+              <button id="btn-submit-answer" class="btn primary">提交答案</button>
             </div>
 
             <div class="test-extra-info" id="test-extra-info">
-              <span>📊 <span id="extra-progress">0/0</span></span>
-              <span>✅ <span id="extra-correct">0</span></span>
-              <span>❌ <span id="extra-wrong">0</span></span>
+              
+              <span>独立答对 <b id="extra-correct">0</b></span>
+              <span>答错 <b id="extra-wrong">0</b></span>
               <span id="assisted-stat" class="hidden">已看答案 <span id="extra-assisted">0</span></span>
             </div>
 
             <div class="test-hint-area">
-              <button id="btn-hint" class="btn ghost small">💡 提示</button>
+              <button id="btn-hint" class="btn ghost small">提示</button>
               <button id="btn-unknown" class="btn secondary small hidden" type="button">不会，稍后再练</button>
               <div id="hint-content" class="hint-content hidden"></div>
             </div>
 
-            <div class="test-result-area" id="test-result"></div>
-          </div>
+            <div class="test-result-area" id="test-result" role="status"></div>
+          </section>
 
           <div class="test-footer">
-            <span><kbd>Enter</kbd> 确认</span>
+            <span><kbd>Enter</kbd> 提交</span>
             <span><kbd>Alt</kbd> + <kbd>H</kbd> 提示</span>
           </div>
         </div>
 
         <!-- Result Overlay -->
         <div id="result-overlay" class="result-overlay hidden">
-          <div class="result-card" style="max-height:100%;overflow:auto">
-            <div class="result-icon" id="result-icon">✓</div>
-            <div class="result-word" id="result-word">word</div>
-            <div class="result-answer" id="result-answer">翻译</div>
+          <section class="result-card" role="dialog" aria-modal="true" aria-label="本题反馈">
+            <div class="result-icon" id="result-icon"></div>
+            <div class="result-word" id="result-word"></div>
+            <div id="submission-row" class="hidden"><p class="reference-label">你的答案</p><p class="result-answer" id="submitted-answer"></p></div>
+            <p class="reference-label">参考答案</p><div class="result-answer" id="result-answer"></div>
             <div class="result-detail" id="result-detail">
-              <div class="rd-item"><span class="rd-label">词性</span><span id="rd-pos">n.</span></div>
-              <div class="rd-item"><span class="rd-label">音标</span><span id="rd-phonetic">/wɜːd/</span></div>
-              <div class="rd-item"><span class="rd-label">英文释义</span><span id="rd-def">definition</span></div>
-              <div class="rd-item"><span class="rd-label">例句</span><span id="rd-sentence">sentence</span></div>
+              <div class="rd-item"><span class="rd-label">词性</span><span id="rd-pos"></span></div>
+              <div class="rd-item"><span class="rd-label">音标</span><span id="rd-phonetic"></span></div>
+              <div class="rd-item"><span class="rd-label">英文释义</span><span id="rd-def"></span></div>
+              <div class="rd-item"><span class="rd-label">例句</span><span id="rd-sentence"></span></div>
             </div>
             <p id="retry-note" class="round-note hidden" role="status"></p>
+            <details id="passage-vocab" class="hidden"><summary>本段词汇</summary><ul></ul></details>
+            <div id="translation-review" class="hidden" tabindex="-1">
+              <details id="review-source" class="hidden"><summary>查看原文</summary><p></p></details>
+              <p class="round-note">请对照两种表达，核对意思是否完整。</p>
+              <div class="review-actions">
+                <button type="button" id="review-equivalent" class="btn primary">意思一致，记为答对</button>
+                <button type="button" id="review-incorrect" class="btn secondary">有漏译或错译</button>
+              </div>
+            </div>
             <div class="result-answer hidden" id="round-summary"></div>
             <button id="btn-next" class="btn primary large">下一题 ↵</button>
-          </div>
+          </section>
         </div>
 
         <!-- Stats View -->
         <div id="view-stats" class="view hidden">
           <div class="stats-header">
-            <div class="stats-title">学习统计</div>
-            <div class="stats-subtitle">坚持就是胜利</div>
+            <h1 class="stats-title">学习统计</h1>
           </div>
           <div class="stats-grid">
             <div class="stats-card"><div class="stat-number" id="s-learned">-</div><div class="stat-label">已学习</div></div>
@@ -188,18 +173,13 @@
             <div class="stats-card"><div class="stat-number" id="s-streak">-</div><div class="stat-label">最高连续</div></div>
           </div>
           <div class="stats-section">
-            <div class="stats-section-title">🔴 错词记录</div>
+            <div class="stats-section-title">错词记录</div>
             <ul class="stats-mistakes" id="s-mistakes-list"></ul>
           </div>
         </div>
       </main>
 
-      <!-- Bottom Nav -->
-      <nav id="bottom-nav">
-        <button class="nav-item active" data-view="dashboard">📊 看板</button>
-        <button class="nav-item" data-view="test">✍️ 刷词</button>
-        <button class="nav-item" data-view="stats">📈 统计</button>
-      </nav>
+
     </div>
   </div>
 

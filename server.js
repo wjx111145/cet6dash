@@ -8,6 +8,7 @@ const { initDb, all, get, run, runBatch } = process.env.DATABASE_URL
   ? require('./db-pg') : require('./db');
 const { seedAll } = require('./seed-all');
 const { gradeAnswer, normalizeMode } = require('./grading');
+const { gradeTranslation } = require('./translation');
 
 const app = express();
 let jwtSecret;
@@ -147,6 +148,46 @@ app.get('/api/sentences/challenge', auth, asyncRoute(async (req, res) => {
   res.json(sentences);
 }));
 
+const readAttempt = 'SELECT request_hash, response_json FROM word_attempts WHERE user_id = ? AND attempt_id = ?';
+
+function replayAttempt(res, receipt, requestHash) {
+  const recorded = JSON.parse(receipt.response_json);
+  if (receipt.request_hash !== requestHash) {
+    return res.status(409).json({ error: '这次提交已用于另一份答案', recorded });
+  }
+  return res.json(recorded);
+}
+
+function validAttemptId(id) {
+  return id === undefined || (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id));
+}
+
+function requestFingerprint(fields, decision) {
+  if (decision !== undefined) fields.push(decision);
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+}
+
+function resolveTranslation(grade, decision) {
+  if (decision === undefined) return grade;
+  if (!grade.needsReview || !['equivalent', 'incorrect'].includes(decision)) {
+    return { error: '这道题无法使用该核对结果' };
+  }
+  return { ...grade, isCorrect: decision === 'equivalent', needsReview: false,
+    partial: false, reviewed: true, reason: '' };
+}
+
+async function recordAnswer(res, statements, response, userId, attemptId, fingerprint) {
+  const claim = attemptId && [
+    `INSERT INTO word_attempts (user_id, attempt_id, request_hash, response_json) VALUES (?, ?, ?, ?)
+      ON CONFLICT (user_id, attempt_id) DO NOTHING`,
+    [userId, attemptId, fingerprint, JSON.stringify(response)]
+  ];
+  if (!await runBatch(statements, { claim })) {
+    return replayAttempt(res, await get(readAttempt, [userId, attemptId]), fingerprint);
+  }
+  return res.json(response);
+}
+
 // --- Passage routes ---
 app.get('/api/passages/challenge', auth, asyncRoute(async (req, res) => {
   const { count = 5 } = req.query;
@@ -157,16 +198,24 @@ app.get('/api/passages/challenge', auth, asyncRoute(async (req, res) => {
 
 app.post('/api/passages/answer', auth, asyncRoute(async (req, res) => {
   const userId = req.user.id;
-  const { passage_id, answer, direction } = req.body;
+  const { passage_id, answer, direction, attempt_id, review_decision } = req.body;
+  if (!validAttemptId(attempt_id)) return res.status(400).json({ error: '无效的提交编号' });
   const isEn2Cn = direction !== 'cn2en';
 
   if (typeof answer !== 'string' || !answer.trim()) return res.status(400).json({ error: '请先输入答案' });
+  const fingerprint = requestFingerprint(['passage', passage_id, direction, answer], review_decision);
+  if (attempt_id) {
+    const receipt = await get(readAttempt, [userId, attempt_id]);
+    if (receipt) return replayAttempt(res, receipt, fingerprint);
+  }
   const passage = await get('SELECT * FROM passages WHERE id = ?', [passage_id]);
   if (!passage) return res.status(404).json({ error: '段落不存在' });
 
   const userAnswer = answer.trim();
   const reference = isEn2Cn ? passage.passage_cn : passage.passage_en;
 
+  const grade = resolveTranslation(gradeTranslation(reference, userAnswer, !isEn2Cn), review_decision);
+  if (grade.error) return res.status(400).json({ error: grade.error });
   const wordTexts = (passage.word_ids || '').split(',').map(function(s) { return s.trim(); }).filter(Boolean);
   var placeholders = wordTexts.map(function() { return '?'; }).join(',');
   var keyWords = wordTexts.length > 0
@@ -180,20 +229,21 @@ app.post('/api/passages/answer', auth, asyncRoute(async (req, res) => {
     const senses = kw.definition_cn.split(/[，,、；;：:]/).map(s => s.trim()).filter(Boolean);
     return senses.some(sense => sense.length > 1 && text.includes(sense.slice(0, 2)));
   }
-  const normalizePassage = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]+/gu, ' ').trim();
-  const exact = normalizePassage(userAnswer) === normalizePassage(reference);
   const byWord = new Map();
   for (const kw of keyWords) {
     if (!byWord.has(kw.word) && includesKeyword(reference, kw)) byWord.set(kw.word, kw);
   }
   keyWords = [...byWord.values()];
-  const missed = exact ? [] : keyWords.filter(kw => !includesKeyword(userAnswer, kw));
+  const missed = keyWords.filter(kw => !includesKeyword(userAnswer, kw));
   const keywordsFound = keyWords.length - missed.length;
   const keywordScore = keyWords.length ? keywordsFound / keyWords.length : 0;
   const lenRatio = Math.min(userAnswer.length, reference.length) / Math.max(userAnswer.length, reference.length, 1);
-  const score = exact ? 100 : Math.round((keywordScore * 0.6 + lenRatio * 0.4) * 100);
-
-  const passed = Number(score >= 60);
+  // Keep the numeric field for older clients. Word coverage alone cannot establish equivalence.
+  const score = grade.needsReview ? null : grade.isCorrect ? 100 : Math.min(59, Math.round((keywordScore * 0.6 + lenRatio * 0.4) * 100));
+  const response = { ...grade, score, reference, passage_id: passage.id, keywordsFound, totalKeywords: keyWords.length,
+    keyWords: keyWords.map(k => ({ word: k.word, definition: k.definition_cn })) };
+  if (grade.needsReview) return res.json(response);
+  const passed = Number(grade.isCorrect);
   const statements = [[`INSERT INTO passage_progress
     (user_id, passage_id, correct_count, wrong_count, streak, last_reviewed)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -202,7 +252,7 @@ app.post('/api/passages/answer', auth, asyncRoute(async (req, res) => {
       wrong_count = passage_progress.wrong_count + excluded.wrong_count,
       streak = (passage_progress.streak + 1) * excluded.correct_count,
       last_reviewed = excluded.last_reviewed`, [userId, passage.id, passed, 1 - passed, passed, now()]]];
-  if (isEn2Cn) {
+  if (isEn2Cn && !grade.isCorrect) {
     for (const kw of missed) {
       statements.push([
         'INSERT INTO mistakes (user_id, word_id, wrong_answer, mode) VALUES (?, ?, ?, ?)',
@@ -210,31 +260,13 @@ app.post('/api/passages/answer', auth, asyncRoute(async (req, res) => {
       ]);
     }
   }
-  await runBatch(statements);
-
-  res.json({
-    score,
-    reference: reference,
-    keywordsFound,
-    totalKeywords: keyWords.length,
-    keyWords: keyWords.map(k => ({ word: k.word, definition: k.definition_cn })),
-  });
+  await recordAnswer(res, statements, response, userId, attempt_id, fingerprint);
 }));
 
 // --- Submit answer ---
-const readAttempt = 'SELECT request_hash, response_json FROM word_attempts WHERE user_id = ? AND attempt_id = ?';
-
-function replayAttempt(res, receipt, requestHash) {
-  const recorded = JSON.parse(receipt.response_json);
-  if (receipt.request_hash !== requestHash) {
-    return res.status(409).json({ error: '这次提交已用于另一份答案', recorded });
-  }
-  return res.json(recorded);
-}
-
 app.post('/api/words/answer', auth, asyncRoute(async (req, res) => {
   const userId = req.user.id;
-  const { word_id, answer = '', outcome = 'answer', attempt_id } = req.body || {};
+  const { word_id, answer = '', outcome = 'answer', attempt_id, review_decision } = req.body || {};
   const mode = normalizeMode(req.body?.mode);
   if (!Number.isSafeInteger(word_id) || word_id <= 0) {
     return res.status(400).json({ error: '无效的单词编号' });
@@ -245,10 +277,10 @@ app.post('/api/words/answer', auth, asyncRoute(async (req, res) => {
   }
   let requestHash;
   if (attempt_id !== undefined) {
-    if (typeof attempt_id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(attempt_id)) {
+    if (!validAttemptId(attempt_id)) {
       return res.status(400).json({ error: '无效的提交编号' });
     }
-    requestHash = createHash('sha256').update(JSON.stringify([word_id, mode, answer, outcome])).digest('hex');
+    requestHash = requestFingerprint([word_id, mode, answer, outcome], review_decision);
     const receipt = await get(readAttempt, [userId, attempt_id]);
     if (receipt) return replayAttempt(res, receipt, requestHash);
   }
@@ -256,9 +288,18 @@ app.post('/api/words/answer', auth, asyncRoute(async (req, res) => {
   const word = await get('SELECT * FROM words WHERE id = ?', [word_id]);
   if (!word) return res.status(404).json({ error: '单词不存在' });
   const assisted = outcome !== 'answer';
-  const grade = gradeAnswer(word, mode, answer, assisted);
+  const grade = resolveTranslation(gradeAnswer(word, mode, answer, assisted), review_decision);
   if (grade.error) return res.status(400).json({ error: grade.error });
-  const { isCorrect, partial, correctAnswer } = grade;
+  const response = {
+    ...grade, word_id, mode, assisted,
+    word: {
+      word: word.word, phonetic: word.phonetic, pos: word.pos,
+      definition_cn: word.definition_cn, definition_en: word.definition_en,
+      sentence_en: word.sentence_en, sentence_cn: word.sentence_cn,
+    }
+  };
+  if (grade.needsReview) return res.json(response);
+  const { isCorrect } = grade;
 
   const reviewed = now();
   const correct = Number(isCorrect);
@@ -281,26 +322,7 @@ app.post('/api/words/answer', auth, asyncRoute(async (req, res) => {
     'INSERT INTO mistakes (user_id, word_id, wrong_answer, mode) VALUES (?, ?, ?, ?)',
     [userId, word_id, answer, mode]
   ]);
-  const response = {
-    word_id, mode, isCorrect, partial, correctAnswer, assisted,
-    word: {
-      word: word.word, phonetic: word.phonetic, pos: word.pos,
-      definition_cn: word.definition_cn, definition_en: word.definition_en,
-      sentence_en: word.sentence_en, sentence_cn: word.sentence_cn,
-    }
-  };
-  // A retry can arrive on another connection before the first request finishes.
-  // Claim the attempt and persist its feedback in the same transaction as the progress.
-  const claim = attempt_id && [
-    `INSERT INTO word_attempts (user_id, attempt_id, request_hash, response_json) VALUES (?, ?, ?, ?)
-      ON CONFLICT (user_id, attempt_id) DO NOTHING`,
-    [userId, attempt_id, requestHash, JSON.stringify(response)]
-  ];
-  if (!await runBatch(statements, { claim })) {
-    const receipt = await get(readAttempt, [userId, attempt_id]);
-    return replayAttempt(res, receipt, requestHash);
-  }
-  res.json(response);
+  await recordAnswer(res, statements, response, userId, attempt_id, requestHash);
 }));
 
 // --- Hints ---

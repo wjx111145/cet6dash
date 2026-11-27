@@ -67,3 +67,72 @@ test('空答案、纯标点、未知题型和缺少例句均返回错误', () =>
   assert.ok(gradeAnswer(word, 'mistakes', 'consequence').error);
   assert.ok(gradeAnswer({ sentence_cn: '' }, 'sentence_en2cn', '后果').error);
 });
+
+test('decline 例句中英双向均能识别涨跌译反，原句和同向改写仍可通过', () => {
+  const entry = require('../seed-words').words.find(item => item.w === 'decline');
+  const fixture = { sentence_cn: entry.sc, sentence_en: entry.se };
+  for (const [mode, reference, original, equivalent, opposite] of [
+    ['sentence_en2cn', entry.sc, '下降', '下跌', '上升'],
+    ['sentence_cn2en', entry.se, 'declined', 'decreased', 'increased'],
+  ]) {
+    assert.ok(reference.includes(original));
+    assert.equal(gradeAnswer(fixture, mode, reference).isCorrect, true);
+    assert.equal(gradeAnswer(fixture, mode, reference.replace(original, equivalent)).isCorrect, true);
+    const reversed = gradeAnswer(fixture, mode, reference.replace(original, opposite));
+    assert.equal(reversed.isCorrect, false);
+    assert.equal(reversed.partial, false);
+  }
+});
+
+const { gradeTranslation } = require('../translation');
+const delay = require('../seed-extra').words.find(entry => entry.w === 'delay');
+
+test('释义接受同一英文词条的核验义项，保留词性边界与独立拼写', () => {
+  assert.equal(gradeAnswer({ word: delay.w, definition_cn: delay.cn }, 'en2cn', '延误').isCorrect, true);
+  assert.equal(gradeAnswer({ word: 'fundamental', definition_cn: '基本的，根本的' }, 'en2cn', '基础的').isCorrect, true);
+  assert.equal(gradeAnswer({ word: 'discipline', definition_cn: '纪律；训练' }, 'en2cn', '学科').isCorrect, true);
+  assert.equal(gradeAnswer({ word: 'organize', definition_cn: '组织' }, 'en2cn', '机构').isCorrect, false);
+  assert.equal(gradeAnswer({ word: 'delay' }, 'cn2en', 'postpone').isCorrect, false);
+});
+
+test('同义句、因果换序和有明确施事者的主动被动转换可以自动判对', () => {
+  for (const [reference, answer, english] of [
+    [delay.sc, '天气不好，航班延误了。', false],
+    ['会议被推迟了。', '会议延期了。', false],
+    [delay.se, 'Because of poor weather, the flight was postponed.', true],
+    [delay.se, 'Bad weather delayed the flight.', true],
+    ['The plan was rejected by the council.', 'The council rejected the plan.', true],
+    ['会议被推迟了。政府计划将碳排放减少50%。', '会议延期了。政府计划将碳排放减少百分之五十。', false],
+    ['It fell to -20%.', 'It dropped to negative twenty percent.', true],
+  ]) {
+    assert.equal(gradeTranslation(reference, answer, english).isCorrect, true, answer);
+  }
+});
+
+test('拒绝主客交换、漏译、反义、数量或单位错误，词面相似不自动给分', () => {
+  for (const [reference, answer, english] of [
+    ['小王帮助了小李。', '小李帮助了小王。', false],
+    ['John helped Mary.', 'Mary helped John.', true],
+    ['The flight was delayed due to bad weather.', 'The flight was delayed.', true],
+    ['政府批准了这项计划。', '政府拒绝了这项计划。', false],
+    ['政府计划将碳排放减少50%。', '政府计划将碳排放减少50。', false],
+    ['从零下五度升到十度。', '从五度升到十度。', false],
+    ['Its value increased sharply. The cost was eight million dollars.', 'Its value increased sharply.', true],
+    ['John visited his sister.', '他探望了妹妹。', true],
+  ]) {
+    const grade = gradeTranslation(reference, answer, english);
+    assert.equal(grade.isCorrect, false, answer);
+    assert.equal(grade.needsReview, false, answer);
+  }
+});
+
+test('无法确认的改写交给复核，包括几乎没有共同字词的合理译法', () => {
+  for (const [reference, answer, english] of [
+    [delay.sc, '受天气影响，这班飞机晚起飞了。', false],
+    ['着火了！', '发生火灾。', false],
+    ['He is quite wealthy.', 'The man has ample resources.', true],
+    ['The teacher praised the child.', 'The teacher praised child.', true],
+    ['会议已经结束。', '该场讨论现已告终。', false],
+  ]) assert.equal(gradeTranslation(reference, answer, english).needsReview, true, answer);
+  assert.equal(gradeAnswer({ word: 'evidence', definition_cn: '证据' }, 'en2cn', '佐证材料').needsReview, true);
+});

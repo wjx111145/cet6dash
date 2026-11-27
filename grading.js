@@ -1,3 +1,5 @@
+const { gradeTranslation, wordAliases } = require('./translation');
+
 const modes = new Map([
   ['en2cn', 'en2cn'],
   ['cn2en', 'cn2en'],
@@ -38,31 +40,31 @@ function nearSpelling(attempt, reference) {
     && attempt.slice(i + 2) === reference.slice(i + 2);
 }
 
-function sentenceTokens(text, english) {
-  const normalized = normalizeText(text).replace(/[’']/gu, "'");
-  return english
-    ? normalized.match(/[a-z]+(?:'[a-z]+)*|\d+(?:\.\d+)?/gu) || []
-    : normalized.match(/\p{Script=Han}|[a-z]+|\d+(?:\.\d+)?/gu) || [];
+// Preserve all attested senses for a headword appearing in several seed lists.
+const seedSenses = new Map();
+for (const entry of [...require('./seed-words').words, ...require('./seed-extra').words, ...require('./seed-hard-words').words]) {
+  const headword = entry.w || entry[0];
+  const entries = seedSenses.get(headword) || new Set();
+  for (const sense of senses(entry.cn || entry[3])) {
+    entries.add(sense);
+  }
+  seedSenses.set(headword, entries);
 }
 
-// Dice overlap on adjacent pairs rewards phrases in context and clips repeated pairs.
-function pairOverlap(attempt, reference) {
-  if (attempt.length < 2 || reference.length < 2) return 0;
-  const remaining = new Map();
-  for (let i = 1; i < reference.length; i++) {
-    const pair = reference[i - 1] + ' ' + reference[i];
-    remaining.set(pair, (remaining.get(pair) || 0) + 1);
-  }
-  let matched = 0;
-  for (let i = 1; i < attempt.length; i++) {
-    const pair = attempt[i - 1] + ' ' + attempt[i];
-    const count = remaining.get(pair) || 0;
-    if (count > 0) {
-      matched++;
-      remaining.set(pair, count - 1);
-    }
-  }
-  return 2 * matched / (attempt.length + reference.length - 2);
+function gradeMeaning(word, answer) {
+  const correctAnswer = word.definition_cn;
+  const attested = [...senses(correctAnswer), ...(seedSenses.get(word.word) || [])];
+  const adjective = /adj\./u.test(word.pos || '') || attested.some(s => s.length > 2 && s.endsWith('的'));
+  const senseKey = text => adjective && text.length > 2 ? text.replace(/的$/u, '') : text;
+  const accepted = new Set([...attested, ...(wordAliases.get(word.word) || [])].map(senseKey));
+  const submitted = senses(answer).map(senseKey);
+  const missing = submitted.filter(s => !accepted.has(s));
+  if (submitted.length && !missing.length) return { correctAnswer, isCorrect: true, partial: false };
+  const uncertain = missing.length > 0 && missing.every(s => /\p{Script=Han}/u.test(s)
+    && !/^(?:的|不会|不知道|乱填|乱写)$/u.test(s)
+    && ![...accepted].some(key => key.includes(s) || s === '不' + key || s === '没有' + key || s === '非' + key));
+  return { correctAnswer, isCorrect: false, partial: uncertain || missing.length < submitted.length,
+    needsReview: uncertain, reason: uncertain ? '词库尚未收录这个说法，请对照释义。' : '请核对单词的完整释义。' };
 }
 
 function gradeAnswer(word, mode, answer, assisted = false) {
@@ -74,13 +76,7 @@ function gradeAnswer(word, mode, answer, assisted = false) {
   if (typeof answer !== 'string' || !/[\p{L}\p{N}]/u.test(answer)) {
     return { error: '请先输入答案' };
   }
-  if (mode === 'en2cn') {
-    const acceptable = new Set(senses(correctAnswer));
-    const submitted = senses(answer);
-    const matches = submitted.filter(sense => acceptable.has(sense)).length;
-    return { correctAnswer, isCorrect: matches > 0 && matches === submitted.length,
-      partial: matches > 0 && matches < submitted.length };
-  }
+  if (mode === 'en2cn') return gradeMeaning(word, answer);
   if (mode === 'cn2en') {
     const reference = normalizeText(correctAnswer);
     const attempt = normalizeText(answer).replace(/[.!?]+$/u, '').trimEnd();
@@ -88,17 +84,7 @@ function gradeAnswer(word, mode, answer, assisted = false) {
     return { correctAnswer, isCorrect, partial: !isCorrect && nearSpelling(attempt, reference) };
   }
 
-  const english = mode === 'sentence_cn2en';
-  const reference = sentenceTokens(correctAnswer, english);
-  const attempt = sentenceTokens(answer, english);
-  const exact = attempt.length > 0 && attempt.join(' ') === reference.join(' ');
-  const overlap = pairOverlap(attempt, reference);
-  // Negation and quantities may change a translation's meaning even at high overlap.
-  const keyTokens = tokens => tokens.filter(token =>
-    /^(?:\d|不$|未$|无$|没$|非$|勿$|no$|not$|never$|without$)|n't$/u.test(token)
-  ).join(' ');
-  const isCorrect = exact || (overlap >= 0.8 && keyTokens(attempt) === keyTokens(reference));
-  return { correctAnswer, isCorrect, partial: !isCorrect && overlap >= 0.4 };
+  return { correctAnswer, ...gradeTranslation(correctAnswer, answer, mode === 'sentence_cn2en') };
 }
 
 module.exports = { gradeAnswer, normalizeMode };
