@@ -45,7 +45,7 @@ async function startServer(directory) {
   }
 }
 
-test('SQLite 实际练习、错词重练、到期排序及重启后的进度', async t => {
+async function practiceServer(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cet6dash-learning-'));
   let server;
   t.after(async () => {
@@ -55,7 +55,12 @@ test('SQLite 实际练习、错词重练、到期排序及重启后的进度', a
   for (const name of await fs.readdir(root)) {
     if (name.endsWith('.js')) await fs.copyFile(path.join(root, name), path.join(directory, name));
   }
-  server = await startServer(directory);
+  async function start() { server = await startServer(directory); }
+  async function stop() {
+    await server.stop();
+    server = null;
+  }
+  await start();
   let token;
   async function request(route, body, status = 200) {
     const headers = { 'Content-Type': 'application/json' };
@@ -68,14 +73,18 @@ test('SQLite 实际练习、错词重练、到期排序及重启后的进度', a
     assert.equal(response.status, status, route + ': ' + text);
     return JSON.parse(text);
   }
-  const stats = () => request('/api/stats');
-  const answerWord = (id, mode, answer, status) =>
-    request('/api/words/answer', { word_id: id, mode, answer }, status);
   const credentials = { username: 'learning-test', password: 'learning-test-password' };
   token = (await request('/api/auth/register', credentials)).token;
   assert.ok(token);
+  return { request, start, stop, dbFile: path.join(directory, 'data.db') };
+}
+
+test('SQLite 实际练习、错词重练、到期排序及重启后的进度', async t => {
+  const { request, start, stop, dbFile } = await practiceServer(t);
+  const stats = () => request('/api/stats');
+  const answerWord = (id, mode, answer, status) =>
+    request('/api/words/answer', { word_id: id, mode, answer }, status);
   const user = await request('/api/auth/me');
-  const dbFile = path.join(directory, 'data.db');
   const SQL = await initSqlJs();
   // Read the seeded fixture from the server's snapshot; challenge ordering is randomized.
   const snapshot = new SQL.Database(await fs.readFile(dbFile));
@@ -123,8 +132,7 @@ test('SQLite 实际练习、错词重练、到期排序及重启后的进度', a
   assert.equal(afterPassage.todayDone, beforePassage.todayDone + 1);
   assert.equal(afterPassage.mastered, beforePassage.mastered);
   assert.equal(afterPassage.accuracy, beforePassage.accuracy);
-  await server.stop();
-  server = null;
+  await stop();
 
   // Bring both deadlines into the past without waiting days for the clock.
   const db = new SQL.Database(await fs.readFile(dbFile));
@@ -135,7 +143,7 @@ test('SQLite 实际练习、错词重练、到期排序及重启后的进度', a
     db.run("UPDATE progress SET next_review = '2000-01-01 00:00:00' WHERE user_id = ?", [user.id]);
     await fs.writeFile(dbFile, db.export());
   } finally { db.close(); }
-  server = await startServer(directory);
+  await start();
   const restored = await stats();
   assert.equal(restored.mastered, 1);
   assert.equal(restored.dueReview, 1);
@@ -144,4 +152,62 @@ test('SQLite 实际练习、错词重练、到期排序及重启后的进度', a
   assert.equal(due.id, sentenceId);
   assert.equal((await answerWord(due.id, 'cn2en', due.word)).isCorrect, true);
   assert.equal((await stats()).dueReview, 0);
+});
+
+test('旧数据库可继续练习，不会和查看答案不涨掌握度，同次提交可以并发重试', async t => {
+  const { request, start, stop, dbFile } = await practiceServer(t);
+  const submit = (payload, status) => request('/api/words/answer', payload, status);
+  const stats = () => request('/api/stats');
+  const [word] = await request('/api/sentences/challenge?count=1');
+  const correct = { word_id: word.id, mode: 'cn2en', answer: word.word };
+  await submit(correct); // Existing clients omit outcome and attempt_id.
+  await stop();
+  const SQL = await initSqlJs();
+  const legacy = new SQL.Database(await fs.readFile(dbFile));
+  try {
+    legacy.run('DROP TABLE word_attempts');
+    await fs.writeFile(dbFile, legacy.export());
+  } finally { legacy.close(); }
+  await start();
+  assert.equal((await stats()).maxStreak, 1);
+
+  const unknown = { word_id: word.id, mode: 'cn2en', outcome: 'unknown', attempt_id: 'unknown-1' };
+  const results = await Promise.all([submit(unknown), submit(unknown), submit(unknown)]);
+  assert.deepEqual(results[0], results[1]);
+  assert.deepEqual(results[0], results[2]);
+  assert.equal(results[0].assisted, true);
+  assert.equal(results[0].isCorrect, false);
+  assert.equal(results[0].correctAnswer, word.word);
+  assert.equal(results[0].word.sentence_cn, word.sentence_cn);
+  const first = await stats();
+  assert.equal(first.todayDone, 1);
+  assert.equal(first.accuracy, 100);
+  assert.equal(first.maxStreak, 0);
+  assert.equal(first.wrongWords[0].times, 1);
+
+  const revealed = { word_id: word.id, mode: 'sentence_en2cn', answer: word.sentence_cn,
+    outcome: 'revealed', attempt_id: 'revealed-1' };
+  const viewed = await submit(revealed);
+  assert.equal(viewed.isCorrect, false);
+  assert.equal(viewed.correctAnswer, word.sentence_cn);
+  assert.equal(viewed.assisted, true);
+  const conflict = await submit({ ...revealed, attempt_id: unknown.attempt_id }, 409);
+  assert.deepEqual(conflict.recorded, results[0]);
+  assert.equal(conflict.recorded.word_id, word.id);
+  assert.equal(conflict.recorded.mode, 'cn2en');
+  await submit({ ...unknown, outcome: 'invalid' }, 400);
+  await submit({ ...unknown, attempt_id: '' }, 400);
+  const retry = { ...correct, attempt_id: 'independent-1' };
+  await Promise.all([submit(retry), submit(retry)]);
+  const [record] = await request('/api/words/challenge?mode=mistakes&count=1');
+  assert.equal(record.correct_count, 2);
+  assert.equal(record.wrong_count, 0);
+  assert.equal(record.streak, 1);
+  assert.equal(record.mistake_mode, 'sentence_en2cn');
+  const beforeRestart = await stats();
+  assert.equal(beforeRestart.wrongWords[0].times, 2);
+  await stop();
+  await start();
+  assert.deepEqual(await submit(unknown), results[0]);
+  assert.deepEqual(await stats(), beforeRestart);
 });

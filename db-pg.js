@@ -45,6 +45,10 @@ async function initDb() {
   await p.query('CREATE INDEX IF NOT EXISTS idx_progress_review ON progress(next_review)');
   await p.query('CREATE INDEX IF NOT EXISTS idx_mistakes_user ON mistakes(user_id)');
   await p.query('CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  await p.query(`CREATE TABLE IF NOT EXISTS word_attempts (
+    user_id INTEGER NOT NULL REFERENCES users(id), attempt_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY (user_id, attempt_id)
+  )`);
   await p.query(`CREATE TABLE IF NOT EXISTS passage_progress (
     user_id INTEGER NOT NULL REFERENCES users(id), passage_id INTEGER NOT NULL REFERENCES passages(id),
     correct_count INTEGER NOT NULL, wrong_count INTEGER NOT NULL, streak INTEGER NOT NULL,
@@ -81,10 +85,17 @@ async function run(sql, params) {
 async function saveDb() { /* PostgreSQL auto-saves */ }
 function getDb() { return getPool(); }
 
-async function runBatch(statements, { seedEmptyWordBank = false } = {}) {
+async function runBatch(statements, { seedEmptyWordBank = false, claim } = {}) {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
+    if (claim) {
+      const inserted = await client.query(fixSql(claim[0]), claim[1]);
+      if (inserted.rowCount === 0) {
+        await client.query('COMMIT');
+        return false;
+      }
+    }
     if (seedEmptyWordBank) {
       // Another instance may have seeded the bank while this one was starting.
       await client.query('LOCK TABLE words IN SHARE ROW EXCLUSIVE MODE');
@@ -96,6 +107,7 @@ async function runBatch(statements, { seedEmptyWordBank = false } = {}) {
     }
     for (const [sql, params] of statements) await client.query(fixSql(sql), params);
     await client.query('COMMIT');
+    return true;
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

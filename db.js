@@ -88,6 +88,10 @@ function initSchema() {
   db.run('CREATE INDEX IF NOT EXISTS idx_progress_review ON progress(next_review)');
   db.run('CREATE INDEX IF NOT EXISTS idx_mistakes_user ON mistakes(user_id)');
   db.run('CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.run(`CREATE TABLE IF NOT EXISTS word_attempts (
+    user_id INTEGER NOT NULL REFERENCES users(id), attempt_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY (user_id, attempt_id)
+  )`);
   db.run(`
     CREATE TABLE IF NOT EXISTS passages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,9 +144,16 @@ function run(sql, params = []) {
   return { changes, lastInsertRowid: lastId };
 }
 
-function runBatch(statements) {
+function runBatch(statements, { claim } = {}) {
   db.run('BEGIN');
   try {
+    if (claim) {
+      db.run(claim[0], claim[1]);
+      if (!db.getRowsModified()) {
+        db.run('COMMIT');
+        return false;
+      }
+    }
     for (const [sql, params] of statements) db.run(sql, params);
     db.run('COMMIT');
   } catch (error) {
@@ -150,6 +161,7 @@ function runBatch(statements) {
     throw error;
   }
   saveDb();
+  return true;
 }
 
 module.exports = { initDb, getDb, saveDb, all, get, run, runBatch };

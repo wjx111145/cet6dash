@@ -1,14 +1,20 @@
 /* CET-6 突击站 — API 客户端 */
 class Api {
   constructor() {
-    this.token = localStorage.getItem('token') || null;
+    this.token = null;
+    try { this.token = localStorage.getItem('token'); }
+    catch (error) { if (error.name !== 'SecurityError') throw error; }
     this.base = '/api';
   }
 
   setToken(token) {
     this.token = token;
-    if (token) localStorage.setItem('token', token);
-    else localStorage.removeItem('token');
+    try {
+      if (token) localStorage.setItem('token', token);
+      else localStorage.removeItem('token');
+    } catch (error) {
+      if (!['QuotaExceededError', 'SecurityError'].includes(error.name)) throw error;
+    }
   }
 
   async request(method, path, body) {
@@ -20,7 +26,12 @@ class Api {
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '请求失败');
+    if (!res.ok) {
+      const error = new Error(data.error || '请求失败');
+      error.status = res.status;
+      if (res.status === 409 && data.recorded) error.recorded = data.recorded;
+      throw error;
+    }
     return data;
   }
 
@@ -38,8 +49,8 @@ class Api {
   }
   getWords() { return this.get('/words'); }
 
-  submitAnswer(wordId, answer, mode) {
-    return this.post('/words/answer', { word_id: wordId, answer, mode });
+  submitAnswer(wordId, answer, mode, options = {}) {
+    return this.post('/words/answer', { ...options, word_id: wordId, answer, mode });
   }
 
   getHints(wordId) { return this.get(`/words/${wordId}/hints`); }

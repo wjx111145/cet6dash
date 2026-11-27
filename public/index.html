@@ -38,6 +38,7 @@
           <button id="btn-logout" class="btn ghost small" title="退出">退出</button>
         </div>
       </header>
+      <p id="round-storage-note" class="round-note hidden" role="status"></p>
 
       <!-- View Container -->
       <main id="view-container">
@@ -90,7 +91,13 @@
                 <div class="mode-count" id="count-mistakes">0 个</div>
               </div>
             </div>
-            <button id="btn-start-test" class="btn primary large start-btn">开始 ▸</button>
+            <div class="round-controls">
+              <label id="round-size-field" for="round-size">每轮
+                <select id="round-size"><option value="10">10 词</option><option value="20">20 词</option><option value="60">60 词</option></select>
+              </label>
+              <button id="btn-resume-round" class="btn primary hidden"></button>
+              <button id="btn-start-test" class="btn primary">开始练习</button>
+            </div>
           </div>
 
           <div class="dashboard-bottom">
@@ -128,10 +135,12 @@
               <span>📊 <span id="extra-progress">0/0</span></span>
               <span>✅ <span id="extra-correct">0</span></span>
               <span>❌ <span id="extra-wrong">0</span></span>
+              <span id="assisted-stat" class="hidden">已看答案 <span id="extra-assisted">0</span></span>
             </div>
 
             <div class="test-hint-area">
               <button id="btn-hint" class="btn ghost small">💡 提示</button>
+              <button id="btn-unknown" class="btn secondary small hidden" type="button">不会，稍后再练</button>
               <div id="hint-content" class="hint-content hidden"></div>
             </div>
 
@@ -156,6 +165,7 @@
               <div class="rd-item"><span class="rd-label">英文释义</span><span id="rd-def">definition</span></div>
               <div class="rd-item"><span class="rd-label">例句</span><span id="rd-sentence">sentence</span></div>
             </div>
+            <p id="retry-note" class="round-note hidden" role="status"></p>
             <div class="result-answer hidden" id="round-summary"></div>
             <button id="btn-next" class="btn primary large">下一题 ↵</button>
           </div>
@@ -198,6 +208,7 @@
     // 立即显示登录界面（防止 JS 加载失败导致白屏）
     (function(){var s=document.getElementById('auth-screen');if(s)s.classList.remove('hidden');})();
   </script>
+  <script src="/js/round-store.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

@@ -7,6 +7,11 @@ const modes = new Map([
   ['passage', 'cn2en'],
 ]);
 
+const referenceFields = {
+  en2cn: 'definition_cn', cn2en: 'word',
+  sentence_en2cn: 'sentence_cn', sentence_cn2en: 'sentence_en',
+};
+
 function normalizeMode(mode) {
   return modes.get(mode);
 }
@@ -60,14 +65,16 @@ function pairOverlap(attempt, reference) {
   return 2 * matched / (attempt.length + reference.length - 2);
 }
 
-function gradeAnswer(word, mode, answer) {
+function gradeAnswer(word, mode, answer, assisted = false) {
   mode = normalizeMode(mode);
   if (!mode) return { error: '未知的题型' };
+  const correctAnswer = word[referenceFields[mode]];
+  if (!correctAnswer || !correctAnswer.trim()) return { error: '这道题缺少参考译文' };
+  if (assisted) return { correctAnswer, isCorrect: false, partial: false };
   if (typeof answer !== 'string' || !/[\p{L}\p{N}]/u.test(answer)) {
     return { error: '请先输入答案' };
   }
   if (mode === 'en2cn') {
-    const correctAnswer = word.definition_cn;
     const acceptable = new Set(senses(correctAnswer));
     const submitted = senses(answer);
     const matches = submitted.filter(sense => acceptable.has(sense)).length;
@@ -75,7 +82,6 @@ function gradeAnswer(word, mode, answer) {
       partial: matches > 0 && matches < submitted.length };
   }
   if (mode === 'cn2en') {
-    const correctAnswer = word.word;
     const reference = normalizeText(correctAnswer);
     const attempt = normalizeText(answer).replace(/[.!?]+$/u, '').trimEnd();
     const isCorrect = attempt === reference;
@@ -83,8 +89,6 @@ function gradeAnswer(word, mode, answer) {
   }
 
   const english = mode === 'sentence_cn2en';
-  const correctAnswer = english ? word.sentence_en : word.sentence_cn;
-  if (!correctAnswer || !correctAnswer.trim()) return { error: '这道题缺少参考译文' };
   const reference = sentenceTokens(correctAnswer, english);
   const attempt = sentenceTokens(answer, english);
   const exact = attempt.length > 0 && attempt.join(' ') === reference.join(' ');

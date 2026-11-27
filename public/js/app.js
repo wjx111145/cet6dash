@@ -5,11 +5,13 @@
   var state = {
     words: [], passages: [], mode: 'en2cn',
     currentIndex: 0, totalCount: 0,
-    correctStreak: 0, correctCount: 0, wrongCount: 0,
+    correctStreak: 0, correctCount: 0, wrongCount: 0, assistedCount: 0,
     hintLevel: 0, answered: false, testComplete: false,
+    attemptId: null, pendingAnswer: null, lastResult: null, draft: '',
   };
   // Ignore responses from a practice session the user has already left.
   var sessionId = 0;
+  var roundStore = null;
 
   var $ = function(id) { return document.getElementById(id); };
 
@@ -20,7 +22,7 @@
     'view-dashboard','view-test','view-stats',
     'test-question','test-phonetic','test-sentence','test-input','btn-submit-answer',
     'test-result','test-count','test-streak','test-progress-fill','test-mode-label',
-    'btn-hint','hint-content',
+    'btn-hint','hint-content','round-size','btn-unknown','retry-note','extra-assisted','assisted-stat',
     'result-overlay','result-icon','result-word','result-answer',
     'rd-pos','rd-phonetic','rd-def','rd-sentence','btn-next','round-summary','result-detail',
     'progress-text','streak-display',
@@ -51,6 +53,10 @@
     var v = document.getElementById('view-' + viewId);
     if (v) show(v);
     navItems.forEach(function(n) { n.classList.toggle('active', n.dataset.view === viewId); });
+    if (viewId !== 'test' && roundStore) {
+      storageAction(() => sessionStorage.removeItem(roundStore.prefix + 'open'));
+    }
+    if (viewId === 'dashboard') updateRoundControls();
   }
 
   function esc(str) {
@@ -74,6 +80,9 @@
   function logout() {
     sessionId++;
     hide(D['result-overlay']);
+    if (roundStore) storageAction(() => sessionStorage.removeItem(roundStore.prefix + 'open'));
+    roundStore = null;
+    state.roundId = null;
     api.setToken(null);
     if (D['auth-error']) hide(D['auth-error']);
     switchScreen(D['auth-screen']);
@@ -83,17 +92,104 @@
   // ── Enter App ──
   function enterApp() {
     if (D['auth-error']) hide(D['auth-error']);
-    switchScreen(D['main-screen']);
-    switchView('dashboard');
-    loadDashboard();
+    var token = api.token;
+    api.me().then(function(user) {
+      if (token !== api.token) return;
+      roundStore = new RoundStore(user);
+      state.roundId = null;
+      hide($('round-storage-note'));
+      var open = storageAction(() => sessionStorage.getItem(roundStore.prefix + 'open'));
+      var selected = open || storageAction(() => localStorage.getItem(roundStore.prefix + 'mode'));
+      selectMode(selected || 'en2cn');
+      var size = Number(storageAction(() => localStorage.getItem(roundStore.prefix + 'size')));
+      $('round-size').value = [10, 20, 60].includes(size) ? size : 10;
+      switchScreen(D['main-screen']);
+      if (open && resumeRound()) return;
+      switchView('dashboard');
+      loadDashboard();
+    }).catch(function(error) {
+      if (token !== api.token) return;
+      if (error.status === 401) logout();
+      setAuthError(error.message);
+    });
+  }
+
+  function storageAction(action) {
+    try { return action(); }
+    catch (error) {
+      if (!['QuotaExceededError', 'SecurityError'].includes(error.name)) throw error;
+      $('round-storage-note').textContent = '浏览器未能保存进度，离开后可能无法继续本轮。';
+      show($('round-storage-note'));
+    }
+  }
+
+  function selectedMode() {
+    var active = document.querySelector('.mode-card.active');
+    return active ? active.dataset.mode : 'en2cn';
+  }
+
+  function selectMode(mode) {
+    var selected = Array.from(modeCards).find(card => card.dataset.mode === mode) || modeCards[0];
+    modeCards.forEach(card => card.classList.toggle('active', card === selected));
+    if (roundStore) storageAction(() => localStorage.setItem(roundStore.prefix + 'mode', selected.dataset.mode));
+    updateRoundControls();
+  }
+
+  function updateRoundControls() {
+    var mode = selectedMode();
+    var saved = roundStore && storageAction(() => roundStore.read(mode));
+    $('round-size-field').classList.toggle('hidden', !isWordRound(mode));
+    var resume = $('btn-resume-round'), start = D['btn-start-test'];
+    resume.classList.toggle('hidden', !saved);
+    if (saved) resume.textContent = '继续练习 · 第 ' + (saved.currentIndex + 1) + ' 题';
+    start.textContent = saved ? '另开一轮' : '开始练习';
+    start.classList.toggle('primary', !saved);
+    start.classList.toggle('secondary', !!saved);
+  }
+
+  function beginRound() {
+    state.roundId = isWordRound(state.mode) ? newAttemptId() : null;
+    state.revision = 0;
+  }
+
+  function saveRound() {
+    if (!roundStore || !state.roundId || !isWordRound(state.mode)) return true;
+    if (storageAction(() => roundStore.save(state)) === false) {
+      state.roundId = null;
+      switchView('dashboard');
+      loadDashboard();
+      $('round-storage-note').textContent = '这轮练习已在其他页面更新。可从这里继续最新进度。';
+      show($('round-storage-note'));
+      return false;
+    }
+    storageAction(() => sessionStorage.setItem(roundStore.prefix + 'open', state.mode));
+    return true;
+  }
+
+  function resumeRound() {
+    var saved = roundStore && storageAction(() => roundStore.read(selectedMode()));
+    if (!saved) return false;
+    Object.assign(state, saved, { passages: [] });
+    switchView('test');
+    storageAction(() => sessionStorage.setItem(roundStore.prefix + 'open', state.mode));
+    restoreQuestion();
+    return true;
+  }
+
+  function clearRound() {
+    if (roundStore && state.roundId) storageAction(() => roundStore.finish(state));
+    state.roundId = null;
   }
 
   // ── Dashboard ──
   function loadDashboard() {
+    var token = api.token;
     api.getStats().then(function(s) {
+      if (token !== api.token) return;
       state.stats = s;
       renderDashboard(s);
     }).catch(function(e) {
+      if (token !== api.token) return;
       if (e.message.indexOf('未登录') >= 0 || e.message.indexOf('过期') >= 0) logout();
     });
   }
@@ -131,7 +227,7 @@
     var currentSession = sessionId;
     state.words = []; state.passages = [];
     state.currentIndex = 0; state.totalCount = 0;
-    state.correctCount = 0; state.wrongCount = 0; state.correctStreak = 0;
+    state.correctCount = 0; state.wrongCount = 0; state.correctStreak = 0; state.assistedCount = 0;
     state.testComplete = false; state.answered = false;
     updateTestMeta();
     D['test-input'].disabled = D['btn-submit-answer'].disabled = true;
@@ -140,13 +236,13 @@
     D['test-question'].textContent = '';
     D['test-result'].className = 'test-result-area';
     D['test-result'].textContent = '正在加载题目…';
-    hide(D['hint-content']); hide(D['btn-hint']);
+    hide(D['hint-content']); hide(D['btn-hint']); hide(D['btn-unknown']);
     D['test-phonetic'].textContent = D['test-sentence'].textContent = '';
 
     var request;
     if (state.mode === 'sentence') request = api.get('/sentences/challenge?count=15');
     else if (state.mode === 'passage') request = api.get('/passages/challenge?count=10');
-    else request = api.getChallenge(60, state.mode);
+    else request = api.getChallenge(Number(D['round-size'].value), state.mode);
     request.then(function(items) {
       if (currentSession !== sessionId) return;
       if (!items.length) {
@@ -163,6 +259,7 @@
         state.words = items;
       }
       state.totalCount = items.length;
+      if (isWordRound(state.mode)) beginRound();
       setTestQuestion();
     }).catch(function(e) {
       if (currentSession === sessionId) D['test-result'].textContent = '⚠️ ' + e.message;
@@ -177,12 +274,20 @@
     return word.mistake_mode || 'en2cn';
   }
 
-  function setTestQuestion() {
+  function setTestQuestion(restoring) {
     var word = state.words[state.currentIndex];
     var passage = state.passages[state.currentIndex];
     var mode = questionMode(word);
     var labelPrefix = state.mode === 'mistakes' ? '🔁 错词 ' : '';
-    state.answered = false; state.hintLevel = 0;
+    if (word && word.isRetry) labelPrefix += '再练 · ';
+    if (!restoring) {
+      state.hintLevel = 0;
+      state.draft = '';
+      state.attemptId = word ? newAttemptId() : null;
+      state.pendingAnswer = null;
+      state.lastResult = null;
+    }
+    state.answered = false;
     hide(D['hint-content']);
 
     // 单词模式不换行，句子/段落换行
@@ -195,6 +300,9 @@
     if (D['test-phonetic']) D['test-phonetic'].style.display = '';
     if (D['test-sentence']) D['test-sentence'].removeAttribute('style');
     if (D['btn-hint']) show(D['btn-hint']);
+    D['btn-unknown'].classList.toggle('hidden', !isWordRound(state.mode));
+    D['btn-unknown'].disabled = false;
+    D['btn-hint'].disabled = false;
 
     if (mode === 'sentence_en2cn' || mode === 'sentence_cn2en') {
       var sDir = mode === 'sentence_en2cn' ? 'en2cn' : 'cn2en';
@@ -245,11 +353,24 @@
       }
     }
 
-    if (D['test-input']) { D['test-input'].value = ''; D['test-input'].disabled = false; }
+    if (D['test-input']) { D['test-input'].value = state.draft; D['test-input'].disabled = false; }
+    D['btn-submit-answer'].textContent = '↵ 确认';
     if (D['btn-submit-answer']) D['btn-submit-answer'].disabled = false;
     if (D['test-result']) { D['test-result'].textContent = ''; D['test-result'].className = 'test-result-area'; }
     updateTestMeta();
     if (D['test-input']) D['test-input'].focus();
+    if (!restoring) saveRound();
+  }
+
+  function restoreQuestion() {
+    setTestQuestion(true);
+    if (state.hintLevel) renderHint();
+    if (state.lastResult) {
+      lockAnswer();
+      showResultOverlay(state.lastResult);
+    } else if (state.pendingAnswer) {
+      sendWordAnswer();
+    }
   }
 
   function updateTestMeta() {
@@ -260,26 +381,35 @@
     if (D['extra-progress']) D['extra-progress'].textContent = i + '/' + n;
     if (D['extra-correct']) D['extra-correct'].textContent = state.correctCount;
     if (D['extra-wrong']) D['extra-wrong'].textContent = state.wrongCount;
+    D['extra-assisted'].textContent = state.assistedCount;
+    D['assisted-stat'].classList.toggle('hidden', state.mode === 'passage');
   }
 
   // ── Submit ──
-  function submitAnswer() {
+  function lockAnswer() {
+    state.answered = true;
+    D['test-input'].disabled = true;
+    D['btn-submit-answer'].disabled = true;
+    D['btn-unknown'].disabled = true;
+    D['btn-hint'].disabled = true;
+  }
+
+  function submitAnswer(action) {
     if (state.answered || state.testComplete || !state.totalCount) return;
+    if (state.pendingAnswer) return sendWordAnswer();
     var currentSession = sessionId;
     var word = state.words[state.currentIndex];
     var passage = state.passages[state.currentIndex];
     var answer = D['test-input'] ? D['test-input'].value.trim() : '';
-    if (!answer) {
+    var unknown = action === 'unknown' && isWordRound(state.mode);
+    if (!answer && !unknown) {
       if (D['test-result']) { D['test-result'].textContent = '请先输入答案'; D['test-result'].className = 'test-result-area'; }
       if (D['test-input']) D['test-input'].focus();
       return;
     }
 
-    if (D['test-input']) D['test-input'].disabled = true;
-    if (D['btn-submit-answer']) D['btn-submit-answer'].disabled = true;
-    state.answered = true;
-
     if (state.mode === 'passage' && passage) {
+      lockAnswer();
       api.post('/passages/answer', { passage_id: passage.id, answer: answer, direction: passage.passageDir || 'en2cn' }).then(function(result) {
         if (currentSession !== sessionId) return;
         var pass = result.score >= 60;
@@ -321,32 +451,82 @@
         if (D['test-result']) { D['test-result'].textContent = '⚠️ ' + e.message; D['test-result'].className = 'test-result-area'; }
       });
     } else if (word) {
-      api.submitAnswer(word.id, answer, questionMode(word)).then(function(result) {
-        if (currentSession !== sessionId) return;
-        if (result.isCorrect) { state.correctCount++; state.correctStreak++; }
-        else { state.wrongCount++; state.correctStreak = 0; }
-        if (D['test-result']) {
-          if (result.isCorrect) { D['test-result'].textContent = '✓ 正确！'; D['test-result'].className = 'test-result-area correct'; }
-          else if (result.partial) { D['test-result'].textContent = '~ 接近了！正确: ' + result.correctAnswer; D['test-result'].className = 'test-result-area partial'; }
-          else { D['test-result'].textContent = '✗ 错误，正确: ' + result.correctAnswer; D['test-result'].className = 'test-result-area wrong'; }
-        }
-        updateTestMeta();
-        showResultOverlay(result);
-      }).catch(function(e) {
-        if (currentSession !== sessionId) return;
-        if (D['test-input']) D['test-input'].disabled = false;
-        if (D['btn-submit-answer']) D['btn-submit-answer'].disabled = false;
-        state.answered = false;
-        if (D['test-result']) { D['test-result'].textContent = '⚠️ ' + e.message; D['test-result'].className = 'test-result-area'; }
-      });
+      var mode = questionMode(word);
+      var revealed = state.hintLevel >= fullHintLevel(mode);
+      state.pendingAnswer = {
+        id: word.id, answer: unknown ? '' : answer, mode: mode,
+        options: { outcome: unknown ? 'unknown' : revealed ? 'revealed' : 'answer', attempt_id: state.attemptId }
+      };
+      sendWordAnswer();
     }
+  }
+
+  function sendWordAnswer() {
+    var currentSession = sessionId;
+    var pending = state.pendingAnswer;
+    lockAnswer();
+    if (saveRound() === false) return;
+    api.submitAnswer(pending.id, pending.answer, pending.mode, pending.options).catch(function(error) {
+      // A second tab may have submitted a different answer for the very same question.
+      var recorded = error.recorded;
+      if (error.status === 409 && recorded && recorded.word_id === pending.id && recorded.mode === pending.mode) {
+        return recorded;
+      }
+      throw error;
+    }).then(function(result) {
+      if (currentSession !== sessionId) return;
+      state.pendingAnswer = null;
+      state.lastResult = result;
+      if (result.assisted) {
+        state.assistedCount++;
+        state.correctStreak = 0;
+      } else if (result.isCorrect) {
+        state.correctCount++;
+        state.correctStreak++;
+      } else {
+        state.wrongCount++;
+        state.correctStreak = 0;
+      }
+      var word = state.words[state.currentIndex];
+      if (isWordRound(state.mode) && !word.isRetry && (result.assisted || !result.isCorrect)) {
+        state.words.splice(state.currentIndex + 4, 0, Object.assign({}, word, { isRetry: true }));
+        state.totalCount = state.words.length;
+      }
+      updateTestMeta();
+      showResultOverlay(result);
+      saveRound();
+    }).catch(function(e) {
+      if (currentSession !== sessionId) return;
+      if (e.status === 409) {
+        if (isWordRound(state.mode)) clearRound();
+        switchView('dashboard');
+        loadDashboard();
+        $('round-storage-note').textContent = '这次作答已有其他记录。可在看板继续练习或另开一轮。';
+        show($('round-storage-note'));
+        return;
+      }
+      state.answered = false;
+      D['btn-submit-answer'].disabled = false;
+      if (e.status === 400 || e.status === 404) {
+        state.pendingAnswer = null;
+        D['test-input'].disabled = D['btn-unknown'].disabled = D['btn-hint'].disabled = false;
+        D['test-input'].focus();
+        saveRound();
+      } else {
+        // The server might already have counted this attempt. Replay its original payload.
+        D['btn-submit-answer'].textContent = '重试提交';
+        D['btn-submit-answer'].focus();
+      }
+      D['test-result'].textContent = '⚠️ ' + e.message;
+      D['test-result'].className = 'test-result-area';
+    });
   }
 
   function showResultOverlay(result) {
     var icon = D['result-icon'];
     if (icon) {
-      icon.textContent = result.isCorrect ? '✓' : result.partial ? '~' : '✗';
-      icon.className = 'result-icon ' + (result.isCorrect ? 'correct' : result.partial ? 'partial' : 'wrong');
+      icon.textContent = result.assisted ? '已练习' : result.isCorrect ? '✓' : result.partial ? '~' : '✗';
+      icon.className = 'result-icon ' + (result.assisted ? '' : result.isCorrect ? 'correct' : result.partial ? 'partial' : 'wrong');
     }
     var mode = questionMode(state.words[state.currentIndex]);
     D['result-word'].textContent = mode === 'cn2en' ? result.word.definition_cn : result.word.word;
@@ -356,9 +536,24 @@
     if (D['rd-phonetic']) D['rd-phonetic'].textContent = result.word.phonetic || '-';
     if (D['rd-def']) D['rd-def'].textContent = result.word.definition_en || '-';
     if (D['rd-sentence']) D['rd-sentence'].textContent = result.word.sentence_en || '-';
+    var note = [];
+    if (result.assisted) note.push('本次不计入独立答对。');
+    if (isWordRound(state.mode) && (result.assisted || !result.isCorrect)) {
+      note.push(state.words[state.currentIndex].isRetry ? '本题已完成本轮补练。' : '已安排本轮再练。');
+    }
+    D['retry-note'].textContent = note.join(' ');
+    D['retry-note'].classList.toggle('hidden', note.length === 0);
     state.testComplete = state.currentIndex + 1 === state.totalCount;
     if (state.testComplete) {
-      D['round-summary'].textContent = '本轮完成，答对 ' + state.correctCount + ' / ' + state.totalCount + ' 题';
+      if (isWordRound(state.mode)) {
+        var retries = state.words.filter(word => word.isRetry).length;
+        D['round-summary'].textContent = '本轮 ' + (state.totalCount - retries) + ' 词，补练 ' + retries +
+          ' 次。独立答对 ' + state.correctCount + ' 次，答错 ' + state.wrongCount +
+          ' 次，看过答案 ' + state.assistedCount + ' 次。';
+      } else {
+        D['round-summary'].textContent = '本轮完成，答对 ' + state.correctCount + ' / ' + state.totalCount + ' 题' +
+          (state.assistedCount ? '，看过答案 ' + state.assistedCount + ' 次' : '');
+      }
       show(D['round-summary']);
     } else {
       hide(D['round-summary']);
@@ -372,6 +567,7 @@
     if (D['result-overlay'].classList.contains('hidden')) return;
     hide(D['result-overlay']);
     if (state.testComplete) {
+      if (isWordRound(state.mode)) clearRound();
       switchView('dashboard');
       loadDashboard();
       D['btn-start-test'].focus();
@@ -382,12 +578,20 @@
   }
 
   // ── Hints ──
+  function fullHintLevel(mode) {
+    return mode === 'sentence_en2cn' || mode === 'sentence_cn2en' ? 3 : 5;
+  }
+
   function getHint() {
-    if (state.answered || state.mode === 'passage') return;
+    if (state.answered || state.pendingAnswer || state.mode === 'passage') return;
     var word = state.words[state.currentIndex];
     if (!word) return;
-    state.hintLevel++;
+    state.hintLevel = Math.min(state.hintLevel + 1, fullHintLevel(questionMode(word)));
+    if (saveRound() !== false) renderHint();
+  }
 
+  function renderHint() {
+    var word = state.words[state.currentIndex];
     var hint = '';
     var level = Math.min(state.hintLevel - 1, 4);
 
@@ -423,7 +627,8 @@
     }
 
     if (D['hint-content']) {
-      D['hint-content'].textContent = '💡 ' + hint;
+      D['hint-content'].textContent = '💡 ' + hint +
+        (state.hintLevel >= fullHintLevel(mode) ? '（已查看完整答案，本次只记练习）' : '');
       show(D['hint-content']);
     }
   }
@@ -467,7 +672,11 @@
     navItems.forEach(function(item) {
       item.addEventListener('click', function() {
         var v = item.dataset.view;
-        if (v === 'test') return startTest();
+        if (v === 'test') {
+          if (!D['view-test'].classList.contains('hidden')) return;
+          if (!resumeRound()) startTest();
+          return;
+        }
         switchView(v);
         if (v === 'dashboard') loadDashboard();
         if (v === 'stats') loadStats();
@@ -476,15 +685,28 @@
 
     modeCards.forEach(function(c) {
       c.addEventListener('click', function() {
-        modeCards.forEach(function(x) { x.classList.remove('active'); });
-        c.classList.add('active');
+        selectMode(c.dataset.mode);
       });
     });
     if (modeCards.length > 0) modeCards[0].classList.add('active');
     if (D['btn-start-test']) D['btn-start-test'].addEventListener('click', startTest);
+    $('btn-resume-round').addEventListener('click', resumeRound);
+    $('round-size').addEventListener('change', function() {
+      if (roundStore) storageAction(() => localStorage.setItem(roundStore.prefix + 'size', this.value));
+    });
+    D['test-input'].addEventListener('input', function() {
+      if (!state.roundId || state.answered || state.pendingAnswer) return;
+      state.draft = this.value;
+      saveRound();
+    });
+    window.addEventListener('storage', function(event) {
+      if (roundStore && event.key === roundStore.prefix + selectedMode() &&
+          !D['view-dashboard'].classList.contains('hidden')) updateRoundControls();
+    });
 
     // Submit
     if (D['btn-submit-answer']) D['btn-submit-answer'].addEventListener('click', submitAnswer);
+    D['btn-unknown'].addEventListener('click', function() { submitAnswer('unknown'); });
     if (D['test-input']) D['test-input'].addEventListener('keydown', function(e) {
       if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && !state.answered && !state.testComplete) {
         e.preventDefault();
@@ -506,15 +728,14 @@
       }
     });
     document.addEventListener('keydown', function(e) {
-      if (e.isComposing || D['main-screen'].classList.contains('hidden') || D['view-dashboard'].classList.contains('hidden')) return;
+      if (e.isComposing || e.target.tagName === 'SELECT' || D['main-screen'].classList.contains('hidden') || D['view-dashboard'].classList.contains('hidden')) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         var active = document.querySelector('.mode-card.active');
         if (active) {
           var idx = Array.from(modeCards).indexOf(active);
           var dir = e.key === 'ArrowRight' ? 1 : -1;
           var next = (idx + dir + modeCards.length) % modeCards.length;
-          modeCards.forEach(function(c) { c.classList.remove('active'); });
-          modeCards[next].classList.add('active');
+          selectMode(modeCards[next].dataset.mode);
         }
       }
     });

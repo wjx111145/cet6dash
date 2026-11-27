@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const path = require('path');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { initDb, all, get, run, runBatch } = process.env.DATABASE_URL
   ? require('./db-pg') : require('./db');
 const { seedAll } = require('./seed-all');
@@ -222,18 +222,41 @@ app.post('/api/passages/answer', auth, asyncRoute(async (req, res) => {
 }));
 
 // --- Submit answer ---
+const readAttempt = 'SELECT request_hash, response_json FROM word_attempts WHERE user_id = ? AND attempt_id = ?';
+
+function replayAttempt(res, receipt, requestHash) {
+  const recorded = JSON.parse(receipt.response_json);
+  if (receipt.request_hash !== requestHash) {
+    return res.status(409).json({ error: '这次提交已用于另一份答案', recorded });
+  }
+  return res.json(recorded);
+}
+
 app.post('/api/words/answer', auth, asyncRoute(async (req, res) => {
   const userId = req.user.id;
-  const { word_id, answer } = req.body || {};
+  const { word_id, answer = '', outcome = 'answer', attempt_id } = req.body || {};
   const mode = normalizeMode(req.body?.mode);
   if (!Number.isSafeInteger(word_id) || word_id <= 0) {
     return res.status(400).json({ error: '无效的单词编号' });
   }
   if (!mode) return res.status(400).json({ error: '未知的题型' });
+  if (!['answer', 'unknown', 'revealed'].includes(outcome) || typeof answer !== 'string') {
+    return res.status(400).json({ error: '无效的作答内容' });
+  }
+  let requestHash;
+  if (attempt_id !== undefined) {
+    if (typeof attempt_id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(attempt_id)) {
+      return res.status(400).json({ error: '无效的提交编号' });
+    }
+    requestHash = createHash('sha256').update(JSON.stringify([word_id, mode, answer, outcome])).digest('hex');
+    const receipt = await get(readAttempt, [userId, attempt_id]);
+    if (receipt) return replayAttempt(res, receipt, requestHash);
+  }
 
   const word = await get('SELECT * FROM words WHERE id = ?', [word_id]);
   if (!word) return res.status(404).json({ error: '单词不存在' });
-  const grade = gradeAnswer(word, mode, answer);
+  const assisted = outcome !== 'answer';
+  const grade = gradeAnswer(word, mode, answer, assisted);
   if (grade.error) return res.status(400).json({ error: grade.error });
   const { isCorrect, partial, correctAnswer } = grade;
 
@@ -252,22 +275,32 @@ app.post('/api/words/answer', auth, asyncRoute(async (req, res) => {
       last_reviewed = excluded.last_reviewed,
       next_review = CASE WHEN excluded.correct_count = 1 THEN ${dueAfterCorrect}
         ELSE excluded.next_review END`,
-    [userId, word_id, correct, 1 - correct, correct, reviewed,
+    [userId, word_id, correct, Number(!isCorrect && !assisted), correct, reviewed,
       isCorrect ? addDays(reviewed, 1) : addHours(reviewed, 1)]]];
   if (!isCorrect) statements.push([
     'INSERT INTO mistakes (user_id, word_id, wrong_answer, mode) VALUES (?, ?, ?, ?)',
     [userId, word_id, answer, mode]
   ]);
-  await runBatch(statements);
-
-  res.json({
-    isCorrect, partial, correctAnswer,
+  const response = {
+    word_id, mode, isCorrect, partial, correctAnswer, assisted,
     word: {
       word: word.word, phonetic: word.phonetic, pos: word.pos,
       definition_cn: word.definition_cn, definition_en: word.definition_en,
       sentence_en: word.sentence_en, sentence_cn: word.sentence_cn,
     }
-  });
+  };
+  // A retry can arrive on another connection before the first request finishes.
+  // Claim the attempt and persist its feedback in the same transaction as the progress.
+  const claim = attempt_id && [
+    `INSERT INTO word_attempts (user_id, attempt_id, request_hash, response_json) VALUES (?, ?, ?, ?)
+      ON CONFLICT (user_id, attempt_id) DO NOTHING`,
+    [userId, attempt_id, requestHash, JSON.stringify(response)]
+  ];
+  if (!await runBatch(statements, { claim })) {
+    const receipt = await get(readAttempt, [userId, attempt_id]);
+    return replayAttempt(res, receipt, requestHash);
+  }
+  res.json(response);
 }));
 
 // --- Hints ---

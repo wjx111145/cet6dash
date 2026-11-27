@@ -134,7 +134,17 @@ body {
 .mode-desc { font-size: 0.72rem; color: var(--fg2); }
 .mode-count { font-size: 0.7rem; color: var(--fg3); margin-top: 0.15rem; }
 
-.start-btn { width: 100%; }
+.round-controls { display: flex; align-items: stretch; flex-wrap: wrap; gap: 0.5rem; }
+.round-controls label { display: flex; gap: 0.45rem; align-items: center; color: var(--fg2); font-size: 0.9rem; }
+.round-controls select {
+  border: 1px solid var(--bg4); background: var(--bg2); color: var(--fg);
+  font: inherit; padding: 0.55rem 0.35rem; border-radius: var(--radius-sm);
+}
+.round-controls button { flex: 1 1 auto; }
+.round-controls :focus-visible, #btn-unknown:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.round-note { color: var(--fg2); font-size: 0.85rem; line-height: 1.5; margin: 0.6rem 0; }
+#round-storage-note { margin: 0; padding: 0.45rem 1rem; background: var(--orange-bg); }
+#retry-note { text-align: center; }
 
 .dashboard-bottom { flex: 1; overflow-y: auto; }
 .panel {
@@ -192,7 +202,7 @@ body {
   width: 100%; max-width: 560px; display: flex; gap: 0.5rem;
 }
 .test-input-area input {
-  flex: 1; background: var(--bg); border: 2px solid var(--bg4); border-radius: var(--radius-sm);
+  flex: 1; min-width: 0; background: var(--bg); border: 2px solid var(--bg4); border-radius: var(--radius-sm);
   padding: 0.85rem 1rem; color: var(--fg); font-size: 1.05rem; outline: none;
   transition: border-color 0.2s;
 }
