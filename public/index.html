@@ -44,20 +44,20 @@
         <!-- Dashboard View -->
         <div id="view-dashboard" class="view hidden">
           <div class="dashboard-grid">
-            <div class="stat-card" id="stat-learned">
-              <div class="stat-number">0</div>
+            <div class="stat-card">
+              <div class="stat-number" id="stat-learned">0</div>
               <div class="stat-label">已学习</div>
             </div>
-            <div class="stat-card" id="stat-mastered">
-              <div class="stat-number">0</div>
+            <div class="stat-card">
+              <div class="stat-number" id="stat-mastered">0</div>
               <div class="stat-label">已掌握</div>
             </div>
-            <div class="stat-card" id="stat-today">
-              <div class="stat-number">0</div>
+            <div class="stat-card">
+              <div class="stat-number" id="stat-today">0</div>
               <div class="stat-label">今日复习</div>
             </div>
-            <div class="stat-card" id="stat-accuracy">
-              <div class="stat-number">0%</div>
+            <div class="stat-card">
+              <div class="stat-number" id="stat-accuracy">0%</div>
               <div class="stat-label">正确率</div>
             </div>
           </div>
@@ -140,24 +140,24 @@
 
           <div class="test-footer">
             <span><kbd>Enter</kbd> 确认</span>
-            <span><kbd>H</kbd> 提示</span>
-            <span><kbd>←</kbd><kbd>→</kbd> 切换模式</span>
+            <span><kbd>Alt</kbd> + <kbd>H</kbd> 提示</span>
           </div>
         </div>
 
         <!-- Result Overlay -->
         <div id="result-overlay" class="result-overlay hidden">
-          <div class="result-card">
+          <div class="result-card" style="max-height:100%;overflow:auto">
             <div class="result-icon" id="result-icon">✓</div>
             <div class="result-word" id="result-word">word</div>
             <div class="result-answer" id="result-answer">翻译</div>
-            <div class="result-detail">
+            <div class="result-detail" id="result-detail">
               <div class="rd-item"><span class="rd-label">词性</span><span id="rd-pos">n.</span></div>
               <div class="rd-item"><span class="rd-label">音标</span><span id="rd-phonetic">/wɜːd/</span></div>
               <div class="rd-item"><span class="rd-label">英文释义</span><span id="rd-def">definition</span></div>
               <div class="rd-item"><span class="rd-label">例句</span><span id="rd-sentence">sentence</span></div>
             </div>
-            <button id="btn-next" class="btn primary large">下一个 ↵</button>
+            <div class="result-answer hidden" id="round-summary"></div>
+            <button id="btn-next" class="btn primary large">下一题 ↵</button>
           </div>
         </div>
 

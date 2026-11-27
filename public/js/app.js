@@ -8,6 +8,8 @@
     correctStreak: 0, correctCount: 0, wrongCount: 0,
     hintLevel: 0, answered: false, testComplete: false,
   };
+  // Ignore responses from a practice session the user has already left.
+  var sessionId = 0;
 
   var $ = function(id) { return document.getElementById(id); };
 
@@ -20,7 +22,7 @@
     'test-result','test-count','test-streak','test-progress-fill','test-mode-label',
     'btn-hint','hint-content',
     'result-overlay','result-icon','result-word','result-answer',
-    'rd-pos','rd-phonetic','rd-def','rd-sentence','btn-next',
+    'rd-pos','rd-phonetic','rd-def','rd-sentence','btn-next','round-summary','result-detail',
     'progress-text','streak-display',
     'wrong-list-container','wrong-word-list',
     'extra-progress','extra-correct','extra-wrong'];
@@ -41,6 +43,8 @@
   }
 
   function switchView(viewId) {
+    sessionId++;
+    hide(D['result-overlay']);
     hide(D['view-dashboard']);
     hide(D['view-test']);
     hide(D['view-stats']);
@@ -68,6 +72,8 @@
   }
   function setAuthError(m) { if (D['auth-error']) { D['auth-error'].textContent = m; show(D['auth-error']); } }
   function logout() {
+    sessionId++;
+    hide(D['result-overlay']);
     api.setToken(null);
     if (D['auth-error']) hide(D['auth-error']);
     switchScreen(D['auth-screen']);
@@ -121,102 +127,78 @@
   function startTest() {
     var active = document.querySelector('.mode-card.active');
     state.mode = active ? active.dataset.mode : 'en2cn';
-    state.testComplete = false;
     switchView('test');
-    if (D['test-result']) { D['test-result'].textContent = ''; D['test-result'].className = 'test-result-area'; }
-    hide(D['result-overlay']); hide(D['hint-content']);
-
-    if (state.mode === 'passage') {
-      loadPassages();
-    } else if (state.mode === 'sentence') {
-      loadSentences();
-    } else {
-      loadWordChallenge();
-    }
-  }
-
-  function loadWordChallenge() {
-    api.getChallenge(60, state.mode).then(function(words) {
-      if (!words || words.length === 0) {
-        if (D['test-result']) { D['test-result'].textContent = '⚠️ 没有单词可测'; D['test-result'].className = 'test-result-area'; }
-        return;
-      }
-      state.words = words; state.passages = [];
-      startSession(words.length);
-      setTestQuestion();
-      if (D['test-input']) D['test-input'].focus();
-    }).catch(function(e) {
-      if (D['test-result']) { D['test-result'].textContent = '⚠️ ' + e.message; D['test-result'].className = 'test-result-area'; }
-    });
-  }
-
-  function loadSentences() {
-    api.get('/sentences/challenge?count=15').then(function(sentences) {
-      if (!sentences || sentences.length === 0) {
-        if (D['test-result']) { D['test-result'].textContent = '⚠️ 没有句子可测'; D['test-result'].className = 'test-result-area'; }
-        return;
-      }
-      // 每个句子随机分配方向：英→中 或 中→英
-      sentences.forEach(function(s) {
-        s.sentenceDir = Math.random() < 0.5 ? 'en2cn' : 'cn2en';
-      });
-      state.words = sentences; state.passages = [];
-      startSession(sentences.length);
-      setTestQuestion();
-      if (D['test-input']) D['test-input'].focus();
-    }).catch(function(e) {
-      if (D['test-result']) { D['test-result'].textContent = '⚠️ ' + e.message; D['test-result'].className = 'test-result-area'; }
-    });
-  }
-
-  function loadPassages() {
-    api.get('/passages/challenge?count=10').then(function(passages) {
-      if (!passages || passages.length === 0) {
-        if (D['test-result']) { D['test-result'].textContent = '⚠️ 没有段落可测'; D['test-result'].className = 'test-result-area'; }
-        return;
-      }
-      passages.forEach(function(p) { p.passageDir = 'cn2en'; });
-      state.passages = passages; state.words = [];
-      startSession(passages.length);
-      setTestQuestion();
-      if (D['test-input']) D['test-input'].focus();
-    }).catch(function(e) {
-      if (D['test-result']) { D['test-result'].textContent = '⚠️ ' + e.message; D['test-result'].className = 'test-result-area'; }
-    });
-  }
-
-  function startSession(total) {
-    state.currentIndex = 0; state.totalCount = total;
+    var currentSession = sessionId;
+    state.words = []; state.passages = [];
+    state.currentIndex = 0; state.totalCount = 0;
     state.correctCount = 0; state.wrongCount = 0; state.correctStreak = 0;
-    state.hintLevel = 0; state.answered = false;
+    state.testComplete = false; state.answered = false;
     updateTestMeta();
+    D['test-input'].disabled = D['btn-submit-answer'].disabled = true;
+    D['test-input'].value = '';
+    D['test-mode-label'].textContent = '';
+    D['test-question'].textContent = '';
+    D['test-result'].className = 'test-result-area';
+    D['test-result'].textContent = '正在加载题目…';
+    hide(D['hint-content']); hide(D['btn-hint']);
+    D['test-phonetic'].textContent = D['test-sentence'].textContent = '';
+
+    var request;
+    if (state.mode === 'sentence') request = api.get('/sentences/challenge?count=15');
+    else if (state.mode === 'passage') request = api.get('/passages/challenge?count=10');
+    else request = api.getChallenge(60, state.mode);
+    request.then(function(items) {
+      if (currentSession !== sessionId) return;
+      if (!items.length) {
+        D['test-result'].textContent = state.mode === 'mistakes' ? '错词本里还没有记录。' : '目前没有可练习的题目。';
+        return;
+      }
+      if (state.mode === 'passage') {
+        items.forEach(function(p) { p.passageDir = 'cn2en'; });
+        state.passages = items;
+      } else {
+        if (state.mode === 'sentence') {
+          items.forEach(function(s) { s.sentenceDir = Math.random() < 0.5 ? 'en2cn' : 'cn2en'; });
+        }
+        state.words = items;
+      }
+      state.totalCount = items.length;
+      setTestQuestion();
+    }).catch(function(e) {
+      if (currentSession === sessionId) D['test-result'].textContent = '⚠️ ' + e.message;
+    });
+  }
+
+  function questionMode(word) {
+    if (state.mode === 'sentence') return 'sentence_' + word.sentenceDir;
+    if (state.mode !== 'mistakes') return state.mode;
+    if (word.mistake_mode === 'sentence') return 'sentence_en2cn';
+    if (word.mistake_mode === 'passage') return 'cn2en';
+    return word.mistake_mode || 'en2cn';
   }
 
   function setTestQuestion() {
     var word = state.words[state.currentIndex];
     var passage = state.passages[state.currentIndex];
-    var mode = state.mode;
+    var mode = questionMode(word);
+    var labelPrefix = state.mode === 'mistakes' ? '🔁 错词 ' : '';
     state.answered = false; state.hintLevel = 0;
     hide(D['hint-content']);
 
     // 单词模式不换行，句子/段落换行
     if (D['test-question']) {
-      if (mode === 'en2cn' || mode === 'cn2en' || mode === 'mistakes') {
-        D['test-question'].classList.add('nowrap');
-        D['test-question'].style.fontSize = '';
-      } else {
-        D['test-question'].classList.remove('nowrap');
-      }
+      D['test-question'].classList.toggle('nowrap', mode === 'en2cn' || mode === 'cn2en');
+      D['test-question'].style.fontSize = '';
     }
 
     // Reset UI elements
     if (D['test-phonetic']) D['test-phonetic'].style.display = '';
-    if (D['test-sentence']) D['test-sentence'].style.display = '';
+    if (D['test-sentence']) D['test-sentence'].removeAttribute('style');
     if (D['btn-hint']) show(D['btn-hint']);
 
-    if (mode === 'sentence' && word) {
-      var sDir = word.sentenceDir || 'en2cn';
-      if (D['test-mode-label']) D['test-mode-label'].textContent = sDir === 'en2cn' ? '📝 英→中 句子' : '📝 中→英 句子';
+    if (mode === 'sentence_en2cn' || mode === 'sentence_cn2en') {
+      var sDir = mode === 'sentence_en2cn' ? 'en2cn' : 'cn2en';
+      if (D['test-mode-label']) D['test-mode-label'].textContent = labelPrefix + (sDir === 'en2cn' ? '📝 英→中 句子' : '📝 中→英 句子');
       if (D['test-question']) D['test-question'].textContent = sDir === 'en2cn' ? (word.sentence_en || word.word) : (word.sentence_cn || word.definition_cn);
       if (D['test-phonetic']) {
         D['test-phonetic'].textContent = sDir === 'en2cn'
@@ -248,15 +230,14 @@
       if (D['test-phonetic']) D['test-phonetic'].style.display = '';
       if (D['btn-hint']) show(D['btn-hint']);
 
-      var wordMode = mode === 'mistakes' && word.mistake_mode ? word.mistake_mode : mode;
-      if (wordMode === 'en2cn') {
-        if (D['test-mode-label']) D['test-mode-label'].textContent = mode === 'mistakes' ? '🔁 错词 EN → 中文' : 'EN → 中文';
+      if (mode === 'en2cn') {
+        if (D['test-mode-label']) D['test-mode-label'].textContent = labelPrefix + 'EN → 中文';
         if (D['test-question']) D['test-question'].textContent = word.word;
         if (D['test-phonetic']) D['test-phonetic'].textContent = word.phonetic || '';
         if (D['test-sentence']) D['test-sentence'].textContent = word.sentence_en ? '"' + word.sentence_en + '"' : '';
         if (D['test-input']) D['test-input'].placeholder = '输入中文翻译...';
       } else {
-        if (D['test-mode-label']) D['test-mode-label'].textContent = mode === 'mistakes' ? '🔁 错词 中文 → EN' : '中文 → EN';
+        if (D['test-mode-label']) D['test-mode-label'].textContent = labelPrefix + '中文 → EN';
         if (D['test-question']) D['test-question'].textContent = word.definition_cn;
         if (D['test-phonetic']) D['test-phonetic'].textContent = '(打英文) ' + (word.pos || '');
         if (D['test-sentence']) D['test-sentence'].textContent = word.sentence_cn ? '"' + word.sentence_cn + '"' : '';
@@ -272,10 +253,10 @@
   }
 
   function updateTestMeta() {
-    var i = state.currentIndex + 1, n = state.totalCount;
+    var n = state.totalCount, i = n ? state.currentIndex + 1 : 0;
     if (D['test-count']) D['test-count'].textContent = i + '/' + n;
     if (D['test-streak']) D['test-streak'].textContent = '🔥 ' + state.correctStreak;
-    if (D['test-progress-fill']) D['test-progress-fill'].style.width = (i / n * 100) + '%';
+    if (D['test-progress-fill']) D['test-progress-fill'].style.width = (n ? i / n * 100 : 0) + '%';
     if (D['extra-progress']) D['extra-progress'].textContent = i + '/' + n;
     if (D['extra-correct']) D['extra-correct'].textContent = state.correctCount;
     if (D['extra-wrong']) D['extra-wrong'].textContent = state.wrongCount;
@@ -283,7 +264,8 @@
 
   // ── Submit ──
   function submitAnswer() {
-    if (state.answered || state.testComplete) return;
+    if (state.answered || state.testComplete || !state.totalCount) return;
+    var currentSession = sessionId;
     var word = state.words[state.currentIndex];
     var passage = state.passages[state.currentIndex];
     var answer = D['test-input'] ? D['test-input'].value.trim() : '';
@@ -299,14 +281,16 @@
 
     if (state.mode === 'passage' && passage) {
       api.post('/passages/answer', { passage_id: passage.id, answer: answer, direction: passage.passageDir || 'en2cn' }).then(function(result) {
+        if (currentSession !== sessionId) return;
         var pass = result.score >= 60;
         if (pass) { state.correctCount++; state.correctStreak++; }
         else { state.wrongCount++; state.correctStreak = 0; }
 
-        var grade = result.score >= 80 ? '优秀' : result.score >= 60 ? '良好' : result.score >= 40 ? '及格' : '需改进';
+        var partial = !pass && result.score >= 40;
+        var grade = result.score >= 80 ? '优秀' : pass ? '良好' : partial ? '接近' : '需改进';
         if (D['test-result']) {
-          D['test-result'].innerHTML = '<strong>' + (pass ? '✓ ' : '✗ ') + grade + '</strong> — 得分 ' + result.score + '%（关键词 ' + result.keywordsFound + '/' + result.totalKeywords + '）';
-          D['test-result'].className = 'test-result-area ' + (pass ? 'correct' : result.score >= 40 ? 'partial' : 'wrong');
+          D['test-result'].innerHTML = '<strong>' + (pass ? '✓ ' : partial ? '~ ' : '✗ ') + grade + '</strong> — 得分 ' + result.score + '%（关键词 ' + result.keywordsFound + '/' + result.totalKeywords + '）';
+          D['test-result'].className = 'test-result-area ' + (pass ? 'correct' : partial ? 'partial' : 'wrong');
         }
         if (D['test-sentence']) {
           var fb = '<div style="margin-top:0.5rem;padding:0.6rem;background:#f0fdf4;border-radius:6px;font-size:0.85rem;line-height:1.6">';
@@ -316,27 +300,29 @@
           if (result.keyWords && result.keyWords.length > 0) {
             fb += '<div style="margin-top:0.3rem;font-weight:600">📝 关键词对照</div>';
             result.keyWords.forEach(function(k) {
-              fb += '<div style="margin-left:0.5rem">• <strong>' + k.word + '</strong> → ' + k.definition + '</div>';
+              fb += '<div style="margin-left:0.5rem">• <strong>' + esc(k.word) + '</strong> → ' + esc(k.definition) + '</div>';
             });
           }
           fb += '<div style="margin-top:0.4rem;padding-top:0.4rem;border-top:1px solid #d1d5db">';
-          fb += '💡 <strong>参考译文：</strong><br>' + result.reference;
+          fb += '💡 <strong>参考译文：</strong><br>' + esc(result.reference);
           fb += '</div></div>';
           D['test-sentence'].innerHTML = fb;
           D['test-sentence'].style.background = '#f8fafc';
           D['test-sentence'].style.borderLeftColor = '#10b981';
         }
         updateTestMeta();
-        showResultOverlay({ isCorrect: pass, word: { word: '段落 ' + (state.currentIndex + 1), definition_cn: grade + ' — ' + result.score + '%', pos: '', phonetic: '', definition_en: '', sentence_en: '' } });
+        showResultOverlay({ isCorrect: pass, partial: partial, correctAnswer: result.reference,
+          word: { word: grade + ' · ' + result.score + '%（关键词 ' + result.keywordsFound + '/' + result.totalKeywords + '）' } });
       }).catch(function(e) {
+        if (currentSession !== sessionId) return;
         if (D['test-input']) D['test-input'].disabled = false;
         if (D['btn-submit-answer']) D['btn-submit-answer'].disabled = false;
         state.answered = false;
         if (D['test-result']) { D['test-result'].textContent = '⚠️ ' + e.message; D['test-result'].className = 'test-result-area'; }
       });
     } else if (word) {
-      var answerMode = state.mode === 'sentence' && word.sentenceDir ? word.sentenceDir : state.mode === 'mistakes' && word.mistake_mode ? word.mistake_mode : state.mode;
-      api.submitAnswer(word.id, answer, answerMode).then(function(result) {
+      api.submitAnswer(word.id, answer, questionMode(word)).then(function(result) {
+        if (currentSession !== sessionId) return;
         if (result.isCorrect) { state.correctCount++; state.correctStreak++; }
         else { state.wrongCount++; state.correctStreak = 0; }
         if (D['test-result']) {
@@ -347,6 +333,7 @@
         updateTestMeta();
         showResultOverlay(result);
       }).catch(function(e) {
+        if (currentSession !== sessionId) return;
         if (D['test-input']) D['test-input'].disabled = false;
         if (D['btn-submit-answer']) D['btn-submit-answer'].disabled = false;
         state.answered = false;
@@ -361,42 +348,36 @@
       icon.textContent = result.isCorrect ? '✓' : result.partial ? '~' : '✗';
       icon.className = 'result-icon ' + (result.isCorrect ? 'correct' : result.partial ? 'partial' : 'wrong');
     }
-    if (D['result-word']) D['result-word'].textContent = result.word.word;
-    if (D['result-answer']) D['result-answer'].textContent = result.word.definition_cn;
+    var mode = questionMode(state.words[state.currentIndex]);
+    D['result-word'].textContent = mode === 'cn2en' ? result.word.definition_cn : result.word.word;
+    D['result-answer'].textContent = result.correctAnswer;
+    D['result-detail'].classList.toggle('hidden', mode === 'passage');
     if (D['rd-pos']) D['rd-pos'].textContent = result.word.pos || '-';
     if (D['rd-phonetic']) D['rd-phonetic'].textContent = result.word.phonetic || '-';
     if (D['rd-def']) D['rd-def'].textContent = result.word.definition_en || '-';
     if (D['rd-sentence']) D['rd-sentence'].textContent = result.word.sentence_en || '-';
+    state.testComplete = state.currentIndex + 1 === state.totalCount;
+    if (state.testComplete) {
+      D['round-summary'].textContent = '本轮完成，答对 ' + state.correctCount + ' / ' + state.totalCount + ' 题';
+      show(D['round-summary']);
+    } else {
+      hide(D['round-summary']);
+    }
+    D['btn-next'].textContent = state.testComplete ? '返回看板 ↵' : '下一题 ↵';
     show(D['result-overlay']);
     if (D['btn-next']) D['btn-next'].focus();
   }
 
   function nextWord() {
+    if (D['result-overlay'].classList.contains('hidden')) return;
     hide(D['result-overlay']);
-    state.currentIndex++;
-    if (state.currentIndex >= state.totalCount) {
-      state.testComplete = true;
-      if (D['test-result']) {
-        D['test-result'].textContent = '🎉 完成！正确 ' + state.correctCount + '/' + state.totalCount;
-        D['test-result'].className = 'test-result-area correct';
-      }
-      if (D['test-input']) D['test-input'].disabled = true;
-      if (D['btn-submit-answer']) D['btn-submit-answer'].disabled = true;
-      // Auto back to dashboard
-      if (D['btn-next']) {
-        D['btn-next'].textContent = '📊 回看板';
-        var ret = function() {
-          hide(D['result-overlay']);
-          switchView('dashboard');
-          loadDashboard();
-          D['btn-next'].textContent = '下一个 ↵';
-          D['btn-next'].removeEventListener('click', ret);
-        };
-        D['btn-next'].addEventListener('click', ret);
-      }
+    if (state.testComplete) {
+      switchView('dashboard');
       loadDashboard();
+      D['btn-start-test'].focus();
       return;
     }
+    state.currentIndex++;
     setTestQuestion();
   }
 
@@ -410,7 +391,14 @@
     var hint = '';
     var level = Math.min(state.hintLevel - 1, 4);
 
-    if (state.mode === 'en2cn') {
+    var mode = questionMode(word);
+    if (mode === 'sentence_en2cn' || mode === 'sentence_cn2en') {
+      var reference = mode === 'sentence_en2cn' ? word.sentence_cn : word.sentence_en;
+      var start = mode === 'sentence_en2cn' ? reference.slice(0, 4) : reference.split(/\s+/).slice(0, 2).join(' ');
+      var sentenceHints = ['关键词：' + word.word + ' · ' + word.definition_cn,
+        '译文开头：' + start + '…', '参考译文：' + reference];
+      hint = sentenceHints[Math.min(level, sentenceHints.length - 1)];
+    } else if (mode === 'en2cn') {
       var hints = [
         '🔤 词性: ' + word.pos + (word.phonetic ? ' · 音标: ' + word.phonetic : ''),
         '📖 英文释义: ' + (word.definition_en || '无'),
@@ -479,10 +467,10 @@
     navItems.forEach(function(item) {
       item.addEventListener('click', function() {
         var v = item.dataset.view;
+        if (v === 'test') return startTest();
         switchView(v);
         if (v === 'dashboard') loadDashboard();
         if (v === 'stats') loadStats();
-        if (v === 'test') startTest();
       });
     });
 
@@ -498,7 +486,7 @@
     // Submit
     if (D['btn-submit-answer']) D['btn-submit-answer'].addEventListener('click', submitAnswer);
     if (D['test-input']) D['test-input'].addEventListener('keydown', function(e) {
-      if (e.key === 'Enter' && !state.answered && !state.testComplete) {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && !state.answered && !state.testComplete) {
         e.preventDefault();
         submitAnswer();
       }
@@ -508,12 +496,17 @@
     // Next
     if (D['btn-next']) D['btn-next'].addEventListener('click', nextWord);
     document.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter' && D['result-overlay'] && !D['result-overlay'].classList.contains('hidden')) {
+      if (e.isComposing || e.keyCode === 229 || D['main-screen'].classList.contains('hidden')) return;
+      if (e.key === 'Enter' && !D['result-overlay'].classList.contains('hidden')) {
         e.preventDefault();
-        nextWord();
+        if (!e.repeat) nextWord();
+      } else if (e.altKey && e.key.toLowerCase() === 'h' && !D['view-test'].classList.contains('hidden')) {
+        e.preventDefault();
+        if (!e.repeat) getHint();
       }
     });
     document.addEventListener('keydown', function(e) {
+      if (e.isComposing || D['main-screen'].classList.contains('hidden') || D['view-dashboard'].classList.contains('hidden')) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         var active = document.querySelector('.mode-card.active');
         if (active) {

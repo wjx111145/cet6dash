@@ -29,7 +29,9 @@ function saveDb() {
   if (!db) return;
   const data = db.export();
   const buffer = Buffer.from(data);
-  fs.writeFileSync(DB_PATH, buffer);
+  const temporaryPath = DB_PATH + '.tmp';
+  fs.writeFileSync(temporaryPath, buffer);
+  fs.renameSync(temporaryPath, DB_PATH);
 }
 
 function initSchema() {
@@ -85,6 +87,7 @@ function initSchema() {
   db.run('CREATE INDEX IF NOT EXISTS idx_progress_user ON progress(user_id)');
   db.run('CREATE INDEX IF NOT EXISTS idx_progress_review ON progress(next_review)');
   db.run('CREATE INDEX IF NOT EXISTS idx_mistakes_user ON mistakes(user_id)');
+  db.run('CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   db.run(`
     CREATE TABLE IF NOT EXISTS passages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +98,14 @@ function initSchema() {
       difficulty INTEGER DEFAULT 3
     )
   `);
+  db.run(`CREATE TABLE IF NOT EXISTS passage_progress (
+    user_id INTEGER NOT NULL REFERENCES users(id), passage_id INTEGER NOT NULL REFERENCES passages(id),
+    correct_count INTEGER NOT NULL, wrong_count INTEGER NOT NULL, streak INTEGER NOT NULL,
+    last_reviewed TEXT, PRIMARY KEY (user_id, passage_id)
+  )`);
+  db.run(`INSERT OR IGNORE INTO passage_progress
+    SELECT p.user_id, s.id, p.correct_count, p.wrong_count, p.streak, p.last_reviewed
+    FROM progress p JOIN passages s ON s.id = -p.word_id WHERE p.word_id < 0`);
   saveDb();
 }
 
@@ -129,4 +140,16 @@ function run(sql, params = []) {
   return { changes, lastInsertRowid: lastId };
 }
 
-module.exports = { initDb, getDb, saveDb, all, get, run };
+function runBatch(statements) {
+  db.run('BEGIN');
+  try {
+    for (const [sql, params] of statements) db.run(sql, params);
+    db.run('COMMIT');
+  } catch (error) {
+    db.run('ROLLBACK');
+    throw error;
+  }
+  saveDb();
+}
+
+module.exports = { initDb, getDb, saveDb, all, get, run, runBatch };

@@ -44,6 +44,16 @@ async function initDb() {
   await p.query('CREATE INDEX IF NOT EXISTS idx_progress_user ON progress(user_id)');
   await p.query('CREATE INDEX IF NOT EXISTS idx_progress_review ON progress(next_review)');
   await p.query('CREATE INDEX IF NOT EXISTS idx_mistakes_user ON mistakes(user_id)');
+  await p.query('CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  await p.query(`CREATE TABLE IF NOT EXISTS passage_progress (
+    user_id INTEGER NOT NULL REFERENCES users(id), passage_id INTEGER NOT NULL REFERENCES passages(id),
+    correct_count INTEGER NOT NULL, wrong_count INTEGER NOT NULL, streak INTEGER NOT NULL,
+    last_reviewed TIMESTAMP, PRIMARY KEY (user_id, passage_id)
+  )`);
+  await p.query(`INSERT INTO passage_progress
+    SELECT p.user_id, s.id, p.correct_count, p.wrong_count, p.streak, p.last_reviewed
+    FROM progress p JOIN passages s ON s.id = -p.word_id WHERE p.word_id < 0
+    ON CONFLICT (user_id, passage_id) DO NOTHING`);
   console.log('✅ PostgreSQL 已就绪');
 }
 
@@ -71,4 +81,27 @@ async function run(sql, params) {
 async function saveDb() { /* PostgreSQL auto-saves */ }
 function getDb() { return getPool(); }
 
-module.exports = { initDb, getDb, all, get, run, saveDb };
+async function runBatch(statements, { seedEmptyWordBank = false } = {}) {
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    if (seedEmptyWordBank) {
+      // Another instance may have seeded the bank while this one was starting.
+      await client.query('LOCK TABLE words IN SHARE ROW EXCLUSIVE MODE');
+      const existing = await client.query('SELECT 1 FROM words LIMIT 1');
+      if (existing.rowCount) {
+        await client.query('COMMIT');
+        return;
+      }
+    }
+    for (const [sql, params] of statements) await client.query(fixSql(sql), params);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { initDb, getDb, all, get, run, saveDb, runBatch };
