@@ -254,3 +254,21 @@ test('旧数据库可继续练习，不会和查看答案不涨掌握度，同�
   assert.deepEqual(await submit(unknown), results[0]);
   assert.deepEqual(await stats(), beforeRestart);
 });
+
+test('参数校验、注册边界与提示接口回归检查', async t => {
+  const { request } = await practiceServer(t);
+
+  await request('/api/sentences/challenge?count=abc', undefined, 400);
+  await request('/api/passages/challenge?count=-1', undefined, 400);
+  await request('/api/words/challenge?count=1001', undefined, 400);
+
+  await request('/api/auth/register', { username: 'short-pw', password: '12' }, 400);
+  await request('/api/auth/register', { username: '   ', password: 'valid-password' }, 400);
+  await request('/api/auth/register', { username: 'a'.repeat(33), password: 'valid-password' }, 400);
+
+  const [word] = await request('/api/words/challenge?count=1');
+  const hints = await request(`/api/words/${word.id}/hints`);
+  for (const key of ['level1', 'level2', 'level3', 'level4']) {
+    assert.equal(typeof hints[key], 'string', key);
+  }
+});

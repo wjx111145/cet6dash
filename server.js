@@ -14,9 +14,81 @@ const app = express();
 let jwtSecret;
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
+const corsOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map(origin => origin.trim())
+  .filter(Boolean);
+app.use(cors({ origin: corsOrigins.length ? corsOrigins : true }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const authAttempts = new Map();
+function authRateLimit(req, res, next) {
+  const rawMax = process.env.AUTH_RATE_LIMIT_MAX;
+  const max = rawMax === undefined ? 60 : Number(rawMax);
+  if (!Number.isFinite(max) || max <= 0) return next();
+  const current = Date.now();
+  if (authAttempts.size > 1000) {
+    for (const [ip, entry] of authAttempts) {
+      if (current >= entry.resetAt) authAttempts.delete(ip);
+    }
+  }
+  const key = req.ip || 'unknown';
+  let entry = authAttempts.get(key);
+  if (!entry || current >= entry.resetAt) {
+    entry = { count: 0, resetAt: current + AUTH_WINDOW_MS };
+    authAttempts.set(key, entry);
+  }
+  entry.count += 1;
+  if (entry.count > max) {
+    return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  }
+  next();
+}
+
+function validateCredentials(body, { isRegister }) {
+  if (typeof body?.username !== 'string' || typeof body?.password !== 'string') {
+    return { error: '用户名和密码不能为空' };
+  }
+  const username = body.username.trim();
+  const password = body.password;
+  if (username.length < 1 || username.length > 32) {
+    return { error: '用户名长度需在 1 到 32 个字符之间' };
+  }
+  if (isRegister) {
+    if (password.length < 3 || password.length > 128) {
+      return { error: '密码长度需在 3 到 128 个字符之间' };
+    }
+  } else if (password.length < 1 || password.length > 128) {
+    return { error: '密码长度不合法' };
+  }
+  return { username, password };
+}
+
+function parseLimit(raw, fallback, max = 1000) {
+  if (raw === undefined) return fallback;
+  const text = String(raw);
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value > max) return null;
+  return value;
+}
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function startOfTodayUtc() {
+  const rawOffset = process.env.STATS_TZ_OFFSET_MINUTES;
+  const parsedOffset = rawOffset === undefined || rawOffset === '' ? 480 : Number(rawOffset);
+  const offsetMinutes = Number.isInteger(parsedOffset) && parsedOffset >= -720 && parsedOffset <= 840
+    ? parsedOffset : 480;
+  const offsetMs = offsetMinutes * 60 * 1000;
+  const localNow = new Date(Date.now() + offsetMs);
+  localNow.setUTCHours(0, 0, 0, 0);
+  return new Date(localNow.getTime() - offsetMs).toISOString().replace('T', ' ').slice(0, 19);
+}
 
 function asyncRoute(handler) {
   return (req, res, next) => handler(req, res).catch(next);
@@ -51,9 +123,10 @@ function addHours(dateStr, hours) {
 }
 
 // --- Auth routes ---
-app.post('/api/auth/register', asyncRoute(async (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) return res.status(400).json({ error: '用户名和密码不能为空' });
+app.post('/api/auth/register', authRateLimit, asyncRoute(async (req, res) => {
+  const validated = validateCredentials(req.body, { isRegister: true });
+  if (validated.error) return res.status(400).json({ error: validated.error });
+  const { username, password } = validated;
   const hash = await bcrypt.hash(password, 10);
   const result = await run(`INSERT INTO users (username, password_hash) VALUES (?, ?)
     ON CONFLICT (username) DO NOTHING`, [username, hash]);
@@ -63,8 +136,10 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   res.json({ token, username });
 }));
 
-app.post('/api/auth/login', asyncRoute(async (req, res) => {
-  const { username, password } = req.body;
+app.post('/api/auth/login', authRateLimit, asyncRoute(async (req, res) => {
+  const validated = validateCredentials(req.body, { isRegister: false });
+  if (validated.error) return res.status(400).json({ error: validated.error });
+  const { username, password } = validated;
   const user = await get('SELECT * FROM users WHERE username = ?', [username]);
   if (!user) return res.status(400).json({ error: '用户不存在' });
   const ok = await bcrypt.compare(password, user.password_hash);
@@ -82,10 +157,10 @@ const dueReviewCondition = 'p.next_review <= ? AND COALESCE(p.streak, 0) < 3';
 
 app.get('/api/words/challenge', auth, asyncRoute(async (req, res) => {
   const userId = req.user.id;
-  const { count = '30', mode = 'en2cn' } = req.query;
-  const limit = Number(count);
-  if (!/^\d+$/.test(count) || !Number.isSafeInteger(limit)) {
-    return res.status(400).json({ error: '题数必须是非负整数' });
+  const { count, mode = 'en2cn' } = req.query;
+  const limit = parseLimit(count, 30);
+  if (limit === null) {
+    return res.status(400).json({ error: '题数必须是不超过 1000 的非负整数' });
   }
 
   if (mode === 'mistakes') {
@@ -135,8 +210,10 @@ app.get('/api/words/challenge', auth, asyncRoute(async (req, res) => {
 
 // --- Sentence challenge (use word sentences) ---
 app.get('/api/sentences/challenge', auth, asyncRoute(async (req, res) => {
-  const { count = 10 } = req.query;
-  const n = parseInt(count);
+  const n = parseLimit(req.query.count, 10);
+  if (n === null) {
+    return res.status(400).json({ error: '题数必须是不超过 1000 的非负整数' });
+  }
 
   // Get words that have proper sentence data
   const sentences = await all(`
@@ -190,8 +267,10 @@ async function recordAnswer(res, statements, response, userId, attemptId, finger
 
 // --- Passage routes ---
 app.get('/api/passages/challenge', auth, asyncRoute(async (req, res) => {
-  const { count = 5 } = req.query;
-  const n = parseInt(count);
+  const n = parseLimit(req.query.count, 5);
+  if (n === null) {
+    return res.status(400).json({ error: '题数必须是不超过 1000 的非负整数' });
+  }
   const passages = await all('SELECT * FROM passages ORDER BY RANDOM() LIMIT ?', [n]);
   res.json(passages);
 }));
@@ -332,7 +411,7 @@ app.get('/api/words/:id/hints', auth, asyncRoute(async (req, res) => {
   res.json({
     level1: '词性: ' + word.pos,
     level2: '释义: ' + (word.definition_en || word.definition_cn.slice(0, 3) + '...'),
-    level3: '例句: ' + (word.sentence_en || '').replace(new RegExp(word.word, 'gi'), '_'.repeat(word.word.length)),
+    level3: '例句: ' + (word.sentence_en || '').replace(new RegExp(escapeRegExp(word.word), 'gi'), '_'.repeat(word.word.length)),
     level4: '中文: ' + word.definition_cn,
   });
 }));
@@ -340,9 +419,7 @@ app.get('/api/words/:id/hints', auth, asyncRoute(async (req, res) => {
 // --- Stats ---
 app.get('/api/stats', auth, asyncRoute(async (req, res) => {
   const userId = req.user.id;
-  const midnight = new Date();
-  midnight.setHours(0, 0, 0, 0);
-  const startOfDay = midnight.toISOString().replace('T', ' ').slice(0, 19);
+  const startOfDay = startOfTodayUtc();
 
   const inventory = await get(`
     SELECT COUNT(*) AS total,
