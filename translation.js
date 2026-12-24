@@ -97,6 +97,37 @@ function chineseNumber(text) {
   return String(value + section + digit);
 }
 
+// Shift the decimal point using strings, not floating point multiplication.
+function decimalQuantity(text, places = 0) {
+  const [whole, fraction = ''] = text.split('.');
+  const digits = whole + fraction;
+  const split = whole.length + places;
+  const integer = digits.slice(0, split).padEnd(split, '0').replace(/^0+(?=\d)/u, '');
+  const remainder = digits.slice(split).replace(/0+$/u, '');
+  return integer + (remainder ? '.' + remainder : '');
+}
+
+const cnScales = { 十: 1, 百: 2, 千: 3, 万: 4, 十万: 5, 百万: 6, 千万: 7, 亿: 8 };
+const cnIntegerPattern = '[零〇一二两三四五六七八九十百千万亿]+';
+const cnFractionPattern = '[零〇一二两三四五六七八九]+';
+const cnScalePattern = '(?:[十百千]?万|[十百千亿])';
+const cnQuantityPattern = '(?:\\d+(?:\\.\\d+)?' + cnScalePattern + '?|' +
+  cnIntegerPattern + '(?:点' + cnFractionPattern + cnScalePattern + '?)?)';
+// Match a complete numeral, not the suffix of an unsupported mixed expression.
+const cnMeasurement = new RegExp('(?<![\\d零〇一二两三四五六七八九十百千万亿点.])(' +
+  cnQuantityPattern + ')(?=年|月|天|周|小时|分钟|人|家|名|个|元|美元|次|倍|公里|公斤|岁|度)', 'gu');
+const cnPercent = new RegExp('百分之(' + cnQuantityPattern +
+  ')(?![\\d零〇一二两三四五六七八九十百千万亿点]|\\.\\d)', 'gu');
+
+function chineseQuantity(text) {
+  const arabic = text.match(/^(\d+(?:\.\d+)?)([十百千]?万|[十百千亿])?$/u);
+  if (arabic) return decimalQuantity(arabic[1], cnScales[arabic[2]] || 0);
+  const decimal = text.match(/^(.+)点([零〇一二两三四五六七八九]+)([十百千]?万|[十百千亿])?$/u);
+  if (decimal) return decimalQuantity(chineseNumber(decimal[1]) + '.' +
+    chineseNumber(decimal[2]), cnScales[decimal[3]] || 0);
+  return chineseNumber(text);
+}
+
 const commonNumbers = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
 const tens = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
 const compoundNumber = new RegExp('\\b(' + tens.join('|') + ')(?:[- ](' + commonNumbers.slice(1, 10).join('|') + '))?\\b', 'gu');
@@ -108,18 +139,22 @@ function clean(text, english) {
     value = value.replace(compoundNumber, (_, ten, one) => String(10 * (tens.indexOf(ten) + 2) + (one ? commonNumbers.indexOf(one) : 0)));
     value = value.replace(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/gu,
       n => String(commonNumbers.indexOf(n)));
-    const scales = { hundred: 100, thousand: 1000, million: 1e6, billion: 1e9 };
+    // Number words are already digits; a spelled decimal's fractional
+    // digits must be spoken individually and followed by a scale or percent.
+    value = value.replace(/\b(\d+) point (\d(?: +\d)*)(?= +(?:percent|per cent|hundred|thousand|million|billion)\b)/gu,
+      (_, whole, fraction) => whole + '.' + fraction.replace(/ /gu, ''));
+    const scales = { hundred: 2, thousand: 3, million: 6, billion: 9 };
     value = value.replace(/\b(\d+(?:\.\d+)?) (hundred|thousand|million|billion)\b/gu,
-      (_, digits, scale) => String(Number(digits) * scales[scale]));
+      (_, digits, scale) => decimalQuantity(digits, scales[scale]));
     value = value.replace(/\b(?:roughly|about) (?=\d)/gu, 'approximately ');
-    value = value.replace(/(\d)\s*(?:percent|per cent)\b/gu, '$1%');
+    value = value.replace(/(\d+(?:\.\d+)?)\s*(?:(?:percent|per cent)\b|%)/gu, (_, n) => decimalQuantity(n) + '%');
     value = value.replace(/\b(?:minus|negative)\s+(?=\d)/gu, '-').replace(/\bpositive\s+(?=\d)/gu, '');
   } else {
     value = cnPhrases(value);
     // A numeral only becomes a quantity in a measuring/counting context.
-    value = value.replace(/百分之([零〇一二两三四五六七八九十百千万亿]+|\d+(?:\.\d+)?)/gu,
-      (_, n) => (/^\d/u.test(n) ? n : chineseNumber(n)) + '%');
-    value = value.replace(/([零〇一二两三四五六七八九十百千万亿]+)(?=年|月|天|周|小时|分钟|人|家|名|个|元|美元|次|倍|公里|公斤|岁|度)/gu, chineseNumber);
+    value = value.replace(cnPercent, (_, n) => chineseQuantity(n) + '%');
+    value = value.replace(cnMeasurement, chineseQuantity);
+    value = value.replace(/(\d+(?:\.\d+)?)\s*%/gu, (_, n) => decimalQuantity(n) + '%');
     value = value.replace(/(?:负|零下)(?=\d)/gu, '-').replace(/正(?=\d)/gu, '');
     value = value.replace(/被(延期|取消|推翻|禁止|撤销)/gu, '$1')
       .replace(/(?:已经|已)(?=延期|取消)/gu, '')

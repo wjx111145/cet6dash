@@ -10,11 +10,17 @@ const initSqlJs = require('sql.js');
 const root = path.resolve(__dirname, '..');
 
 // Keep data.db inside a disposable copy. Only the installed packages are shared.
-async function startServer(directory) {
+async function startServer(directory, envFile = false) {
+  const env = { ...process.env, NODE_PATH: path.join(root, 'node_modules'),
+    PORT: '0', DATABASE_URL: '', JWT_SECRET: 'test-only-learning-key' };
+  if (envFile) {
+    delete env.PORT;
+    delete env.STATS_TZ_OFFSET_MINUTES;
+    env.CORS_ORIGIN = 'https://process.example';
+  }
   const child = spawn(process.execPath, ['server.js'], {
     cwd: directory,
-    env: { ...process.env, NODE_PATH: path.join(root, 'node_modules'),
-      PORT: '0', DATABASE_URL: '', JWT_SECRET: 'test-only-learning-key' },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -45,7 +51,7 @@ async function startServer(directory) {
   }
 }
 
-async function practiceServer(t) {
+async function practiceServer(t, envFile = false) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cet6dash-learning-'));
   let server;
   t.after(async () => {
@@ -55,7 +61,9 @@ async function practiceServer(t) {
   for (const name of await fs.readdir(root)) {
     if (name.endsWith('.js')) await fs.copyFile(path.join(root, name), path.join(directory, name));
   }
-  async function start() { server = await startServer(directory); }
+  if (envFile) await fs.writeFile(path.join(directory, '.env'),
+    'PORT=0\nSTATS_TZ_OFFSET_MINUTES=-720\nCORS_ORIGIN=https://file.example\nDATABASE_URL=unused-test-url\n');
+  async function start() { server = await startServer(directory, envFile); }
   async function stop() {
     await server.stop();
     server = null;
@@ -76,7 +84,7 @@ async function practiceServer(t) {
   const credentials = { username: 'learning-test', password: 'learning-test-password' };
   token = (await request('/api/auth/register', credentials)).token;
   assert.ok(token);
-  return { request, start, stop, dbFile: path.join(directory, 'data.db') };
+  return { request, start, stop, url: server.url, dbFile: path.join(directory, 'data.db') };
 }
 
 test('SQLite 实际练习、错词重练、到期排序及重启后的进度', async t => {
@@ -271,4 +279,53 @@ test('参数校验、注册边界与提示接口回归检查', async t => {
   for (const key of ['level1', 'level2', 'level3', 'level4']) {
     assert.equal(typeof hints[key], 'string', key);
   }
+});
+
+test('混合数字量级的种子例句通过作答接口且正确记账', async t => {
+  const { request } = await practiceServer(t);
+  const [allocate] = (await request('/api/sentences/challenge?count=1000')).filter(w => w.word === 'allocate');
+  assert.ok(allocate);
+  const submit = answer => request('/api/words/answer', {
+    word_id: allocate.id, mode: 'sentence_en2cn', answer,
+  });
+  const correct = await submit('政府拨款1000万美元用于救灾。');
+  assert.equal(correct.isCorrect, true);
+  assert.equal(correct.needsReview, false);
+  const wrong = await submit('政府拨款100万美元用于救灾。');
+  assert.equal(wrong.isCorrect, false);
+  assert.equal(wrong.needsReview, false);
+  const stats = await request('/api/stats');
+  assert.equal(stats.accuracy, 50);
+});
+
+test('.env 配置监听端口和统计时区，已设置的进程变量优先', async t => {
+  const { request, url, start, stop, dbFile } = await practiceServer(t, true);
+  assert.notEqual(new URL(url).port, '3000');
+  const response = await fetch(url + '/api/auth/me', {
+    headers: { Origin: 'https://process.example' },
+  });
+  assert.equal(response.headers.get('access-control-allow-origin'), 'https://process.example');
+  const otherOrigin = await fetch(url + '/api/auth/me', {
+    headers: { Origin: 'https://file.example' },
+  });
+  assert.equal(otherOrigin.headers.get('access-control-allow-origin'), null);
+
+  const [word] = await request('/api/sentences/challenge?count=1');
+  await request('/api/words/answer', { word_id: word.id, mode: 'cn2en', answer: word.word });
+  await stop();
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(await fs.readFile(dbFile));
+  const todayStart = offset => {
+    const date = new Date(Date.now() + offset * 60000);
+    date.setUTCHours(0, 0, 0, 0);
+    return date.getTime() - offset * 60000;
+  };
+  const zonedStart = todayStart(-720), defaultStart = todayStart(480);
+  const stamp = (zonedStart + defaultStart) / 2;
+  try {
+    db.run('UPDATE progress SET last_reviewed = ?', [new Date(stamp).toISOString().replace('T', ' ').slice(0, 19)]);
+    await fs.writeFile(dbFile, db.export());
+  } finally { db.close(); }
+  await start();
+  assert.equal((await request('/api/stats')).todayDone, Number(stamp >= zonedStart));
 });
