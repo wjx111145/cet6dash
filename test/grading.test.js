@@ -136,3 +136,33 @@ test('无法确认的改写交给复核，包括几乎没有共同字词的合�
   ]) assert.equal(gradeTranslation(reference, answer, english).needsReview, true, answer);
   assert.equal(gradeAnswer({ word: 'evidence', definition_cn: '证据' }, 'en2cn', '佐证材料').needsReview, true);
 });
+
+test('同一数量的汉字、混合单位和小数百分比可以自动判对', () => {
+  const allocate = require('../seed-extra').words.find(entry => entry.w === 'allocate');
+  for (const amount of ['1000万', '1千万', '0.1亿', '10,000,000']) {
+    const answer = allocate.sc.replace('一千万', amount);
+    assert.equal(gradeTranslation(allocate.sc, answer, false).isCorrect, true, answer);
+  }
+  for (const [reference, answer, english] of [
+    ['增长了百分之二点五。', '增长了2.5%。', false],
+    ['增长了百分之2.50。', '增长了2.5%。', false],
+    ['增长了百分之2.50.', '增长了2.5%。', false],
+    ['增长了2.50%。', '增长了百分之二点五。', false],
+    ['增长了1.25万公里。', '增长了一万两千五百公里。', false],
+    ['It increased by 2.5%.', 'It increased by two point five percent.', true],
+    ['It increased by 2.50%.', 'It increased by two point five zero per cent.', true],
+    ['It cost 1,125,000 dollars.', 'It cost one point one two five million dollars.', true],
+  ]) assert.equal(gradeTranslation(reference, answer, english).isCorrect, true, answer);
+});
+
+test('数字规范化仍保留不同数值、百分比、货币和计量单位的区别', () => {
+  for (const [reference, answer, english] of [
+    ['政府拨款一千万美元用于救灾。', '政府拨款100万美元用于救灾。', false],
+    ['政府拨款一千万美元用于救灾。', '政府拨款1000万元用于救灾。', false],
+    ['增长了百分之二点五。', '增长了百分之二点六。', false],
+    ['增长了百分之二点五。', '增长了2.5。', false],
+    ['距离为1.25万公里。', '距离为12500米。', false],
+    ['It increased by 2.5%.', 'It increased by two point six percent.', true],
+    ['It cost 1,125,000 dollars.', 'It cost one point one two five million euros.', true],
+  ]) assert.equal(gradeTranslation(reference, answer, english).isCorrect, false, answer);
+});
